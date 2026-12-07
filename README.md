@@ -254,7 +254,7 @@ product is verified present before use:
   file and are still good. Watch for it — an unsynced PTP clock otherwise shows
   up much later as an out-of-bounds index inside `AlignContinuous`. The prefixes (`NSP`/`HUB`/`Hub`), the `.ns2`/`.ns4`
   identifiers, and the `LoadEyeData` / `LoadLFPData` / `LoadPhotodiodeData` /
-  `LoadOnlineSpikeData` / `LoadOnlineSpikeWaveform` / `IncludeUnsorted` flags
+  `LoadOnlineSpikeData` / `LoadOnlineSpikeWaveform` / `IncludeUnsorted` / `ExcludeNoise` flags
   are all constructor-overridable properties. `loadContinuous` additionally takes
   per-call prefix/extension overrides — see
   [Loading a different continuous file](#loading-a-different-continuous-file-ns6-other-prefixes).
@@ -275,12 +275,13 @@ product is verified present before use:
 - **Online spikes** come from `HUB-*.nev` when `LoadOnlineSpikeData` is on:
   `loadSpikes` reads each spike's time (s) — converting timestamps with the
   NEV's own clock (`MetaTags.TimeRes`, so the times are self-contained rather
-  than borrowed from the eye file) — plus electrode and unit. By default
-  unit `0` (unsorted) and unit `255` (noise) spikes are **dropped** after load
-  (with their channel/unit/waveform columns), so downstream segmentation only
-  sees sorted units; set `IncludeUnsorted` (default off) true to keep them. The
-  flag is source-agnostic — the same drop applies to a future offline spike
-  source feeding the same pipeline.
+  than borrowed from the eye file) — plus electrode and unit. Two independent
+  flags filter by unit right after load (dropping the matching
+  channel/unit/waveform columns too): `IncludeUnsorted` (default on) keeps
+  unit `0` (unsorted threshold crossings, i.e. multi-unit hash), and
+  `ExcludeNoise` (default on) **drops** unit `255` (crossings Central flagged
+  as noise). Both are source-agnostic — the same filter applies to a future
+  offline spike source feeding the same pipeline.
 - **Spike waveforms** are an **opt-in extra** (`LoadOnlineSpikeWaveform`,
   default off). They live in the same `HUB-*.nev`, so they only load when
   `LoadOnlineSpikeData` is also on; if waveforms are requested without spikes,

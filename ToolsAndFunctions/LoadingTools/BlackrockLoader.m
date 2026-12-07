@@ -87,9 +87,10 @@ classdef BlackrockLoader < handle
         LoadOnlineSpikeData   = false
         LoadOnlineSpikeWaveform     = false    % opt-in: extract per-spike waveforms (uV);
                                          % requires LoadOnlineSpikeData; exported to its own .mat
-        IncludeUnsorted       = true    % keep unit 0 (unsorted) + unit 255 (noise) spikes;
-                                         % default true: keeps both before segmentation.
-                                         % Source-agnostic: applies to online or offline spikes
+        IncludeUnsorted       = true    % keep unit 0 (unsorted) spikes before segmentation
+        ExcludeNoise          = true    % drop unit 255 (noise, flagged by Central) spikes
+                                         % before segmentation. Both flags are independent and
+                                         % source-agnostic: apply to online or offline spikes
 
         % --- runtime behaviour ---
         FreeRawAfterParse  = true    % release each raw continuous stream as soon as its
@@ -269,6 +270,7 @@ classdef BlackrockLoader < handle
             S.LoadOnlineSpikeData = obj.LoadOnlineSpikeData;
             S.LoadOnlineSpikeWaveform   = obj.LoadOnlineSpikeWaveform;
             S.IncludeUnsorted           = obj.IncludeUnsorted;
+            S.ExcludeNoise              = obj.ExcludeNoise;
             S.timeresolution = [];
 
             % Parsed .nev structs shared between loadComments and loadSpikes for
@@ -688,7 +690,8 @@ classdef BlackrockLoader < handle
         % Opens the HUB-*.nev itself and converts timestamps to seconds using the
         % NEV's OWN clock (MetaTags.TimeRes; falls back to 1e9 if absent), so the
         % result is independent of whether the eye stream was loaded. Drops unsorted
-        % (unit 0) / noise (unit 255) spikes unless IncludeUnsorted is set.
+        % (unit 0) spikes unless IncludeUnsorted, and noise (unit 255) spikes
+        % if ExcludeNoise.
         % Returns a struct with .online_spike (the generic spike container) and
         % .spike_status. Throws if no HUB file or no spike timestamps are present.
         % Pure: opens only the .nev it needs, touches no session state.
@@ -745,11 +748,15 @@ classdef BlackrockLoader < handle
                 spikeWaveformScale = digiByElectrode(double(hub_data.Data.Spikes.Electrode));
             end
 
-            % Drop unsorted (unit 0) and noise (unit 255) spikes unless opted in.
-            % time/channel/unit are 1 x nSpikes; waveform is nSamp x nSpikes
-            % with columns aligned 1:1 -- filter all together so they stay aligned.
-            if ~obj.IncludeUnsorted
-                keep = ~ismember(double(spikeUnit), [0 255]);
+            % Drop unsorted (unit 0) unless IncludeUnsorted, and noise (unit 255)
+            % if ExcludeNoise. time/channel/unit are 1 x nSpikes; waveform is
+            % nSamp x nSpikes with columns aligned 1:1 -- filter all together so
+            % they stay aligned.
+            dropUnits = [];
+            if ~obj.IncludeUnsorted; dropUnits(end+1) = 0;   end
+            if obj.ExcludeNoise;     dropUnits(end+1) = 255; end
+            if ~isempty(dropUnits)
+                keep = ~ismember(double(spikeUnit), dropUnits);
                 nDropped = sum(~keep);
                 spikeTimeSec  = spikeTimeSec(keep);
                 spikeTimeTick = spikeTimeTick(keep);
@@ -759,7 +766,8 @@ classdef BlackrockLoader < handle
                     spikeWaveform      = spikeWaveform(:, keep);
                     spikeWaveformScale = spikeWaveformScale(keep);
                 end
-                R.spike_status = sprintf('ok (%s; dropped %d unsorted/noise spikes)', hub_nev, nDropped);
+                R.spike_status = sprintf('ok (%s; dropped %d spikes of unit(s) %s)', ...
+                    hub_nev, nDropped, mat2str(dropUnits));
             else
                 R.spike_status = sprintf('ok (%s)', hub_nev);
             end
