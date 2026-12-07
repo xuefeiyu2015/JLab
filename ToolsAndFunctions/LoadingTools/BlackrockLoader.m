@@ -87,8 +87,8 @@ classdef BlackrockLoader < handle
         LoadOnlineSpikeData   = false
         LoadOnlineSpikeWaveform     = false    % opt-in: extract per-spike waveforms (uV);
                                          % requires LoadOnlineSpikeData; exported to its own .mat
-        IncludeUnsorted       = false    % keep unit 0 (unsorted) + unit 255 (noise) spikes;
-                                         % default false drops both before segmentation.
+        IncludeUnsorted       = true    % keep unit 0 (unsorted) + unit 255 (noise) spikes;
+                                         % default true: keeps both before segmentation.
                                          % Source-agnostic: applies to online or offline spikes
 
         % --- runtime behaviour ---
