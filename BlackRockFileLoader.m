@@ -13,6 +13,8 @@
 % loader.processFolder (load -> parseEvents -> parseEye -> parseSpikes ->
 % prepareExport -> export). All load/parse/prepare/export/templates/maps logic
 % lives in ToolsAndFunctions/LoadingTools/BlackrockLoader.m -- June 27th, 2026
+% Multi-session date folders: inventory sessions (by t-label) first, then export
+% each as Blackrock_<date>_<tLabel>_*; spikes merged from Hub + NSP .nev -- Dec 7th, 2026
 % Add methods for loading and parsing LFP (Hub-*.ns2) and photodiode
 % (sliced from the eye ns2 by default, else a dedicated NSP-*.ns4) -- July 26th, 2026
 % 'clear classes', not plain 'clear': plain clear drops variables but KEEPS the
@@ -72,12 +74,12 @@ ExportPath = fullfile(Basic_Path,MonkeyFolder,Location,OutputFolder);
 %   {'2026-06-17','2026-06-18'}    several folders, loaded in order
 %   {}  (or '')                    every YYYY-MM-DD folder under DataTypePath
 %Folder = {'2026-07-15'};
-Folder = {'2026-09-10'};
+Folder = {'2026-12-04'};
 FolderList = BlackrockLoader.resolveFolders(Folder, DataTypePath);
 
 %% Load configuration (passed to the loader; exports reuse the buffers)
 % Eye data lives in NSP-*.ns2 (photodiode on channels 4-6 of the same file);
-% online spikes live in HUB-*.nev. Both
+% online spikes live in HUB-*.nev and/or NSP-*.nev (merged). Both
 % are gated here and are soft failures inside loadSession (that product is just
 % skipped, recorded in the returned status string).
 LoadEyeData      = true;
@@ -87,7 +89,11 @@ LoadOnlineSpikeWaveform = true;   % default is false: also export per-spike wave
 IncludeUnsorted = true;       % default true: keep unit 0 (unsorted) spikes
 ExcludeNoise    = true;       % default true: drop unit 255 (noise) spikes
 %EyeIdentifier    = '*.ns2'; %default ns2
-%SpikePrefix         = 'HUB';   % default HUB-*.nev: online spike timing
+%SpikePrefix   = {'HUB','NSP'}; % default: merge spikes from Hub1-*.nev (arrays) and
+                               % NSP-*.nev (e.g. external spike on analog input 16);
+                               % set 'HUB' or 'NSP' to load only that file
+%SpikeChannels = 144;          % default [] = all electrodes; analog input k is
+                               % electrode 128+k, so ainp16 = 144
 
 % LFP lives in Hub-*.ns2 (same extension as the eye file, different
 % prefix); gated + soft failure just like eye/spikes above.
@@ -141,6 +147,7 @@ loader = BlackrockLoader( ...
     'IncludeUnsorted',  IncludeUnsorted, ...
     'ExcludeNoise',     ExcludeNoise);
     %'SpikePrefix',         SpikePrefix, ...
+    %'SpikeChannels',       SpikeChannels, ...
     %'EyeIdentifier',    EyeIdentifier);
     %'LFPPrefix',           LFPPrefix, ...
     %'LFPIdentifier',       LFPIdentifier, ...
@@ -152,19 +159,42 @@ loader = BlackrockLoader( ...
     %'PhotodiodePrefix',          PhotodiodePrefix, ...
     %'PhotodiodeIdentifier',      PhotodiodeIdentifier, ...
 
-%% Batch process each date folder
-% load -> parse -> export, once per folder in FolderList. A failure in one folder
-% is caught and reported; the batch keeps going.
-results = struct('folder', {}, 'status', {}, 'message', {});
+%% Step 1 - inventory every session before loading anything
+% A date folder can hold several recording sessions, each tagged t<HHMM> in its
+% file names. A session is defined by its comment .nev (Hub1-*.nev); the other
+% files of that session share the same name stem. Matching is by file NAME only,
+% so this log is instant; whether a file really carries comments/spikes is
+% reported per session during loading.
+SessionTables = cell(1, numel(FolderList));
+for fi = 1:numel(FolderList)
+    DataFolder = fullfile(DataTypePath, FolderList{fi});
+    SessionTables{fi} = BlackrockLoader.findSessions(DataFolder, loader);
+    BlackrockLoader.printSessionInventory(SessionTables{fi}, DataFolder);
+end
+
+%% Step 2 - load -> parse -> export, once per session
+% Each session is exported as Blackrock_<date>_<tLabel>_* into export_data/<date>/.
+% A failure in one session is caught and reported; the batch keeps going.
+results = struct('folder', {}, 'session', {}, 'status', {}, 'message', {});
 for fi = 1:numel(FolderList)
     CurrentFolder = FolderList{fi};
-    fprintf('\n===== [%d/%d] %s =====\n', fi, numel(FolderList), CurrentFolder);
-
-  try
-    % --- per-folder paths and output filename stem ---
+    T = SessionTables{fi};
     DataFolder = fullfile(DataTypePath, CurrentFolder);
     OutputPath = fullfile(ExportPath, CurrentFolder);
-    BaseName   = char("Blackrock_" + string(CurrentFolder));
+    if height(T) == 0
+        warning('No session (comment .nev) found in %s', DataFolder);
+        results(end+1) = struct('folder', CurrentFolder, 'session', '', ...
+            'status', 'failed', 'message', 'no comment .nev found'); %#ok<SAGROW>
+        continue
+    end
+
+  for si = 1:height(T)
+    CurrentSession = T.Label{si};
+    fprintf('\n===== [%d/%d] %s  session %d/%d: %s =====\n', fi, numel(FolderList), ...
+        CurrentFolder, si, height(T), CurrentSession);
+   try
+    % --- per-session output filename stem ---
+    BaseName = sprintf('Blackrock_%s_%s', CurrentFolder, CurrentSession);
 
     % --- (debug) inspect the RAW comments with timestamps ---
     % Load, then pair each comment string with its timestamp (seconds) into a
@@ -172,6 +202,7 @@ for fi = 1:numel(FolderList)
     % format change is sending events into trials.undefined.
 
     %{
+    loader.SessionKey = T.Key{si};
     loader.load(DataFolder);
     rawComments = BlackrockLoader.commentsWithTime(loader.Loaded.Events, loader.Loaded.EventTime);
 
@@ -180,19 +211,18 @@ for fi = 1:numel(FolderList)
     keyboard
     %}
 
-    % --- Run the whole pipeline for this folder ---
+    % --- Run the whole pipeline for this session ---
     % load -> parseEvents -> parseEye -> parseLFP -> parsePhotodiode ->
     % parseSpikes -> prepareExport -> export. All loading/parsing/preparation/
     % writing lives in the class; each step's result is stored on the loader
     % (loader.Loaded/Trials/Experiment/Eye/LFP/Photodiode/Spike/
     % SpikeWaveformData/Export) if you want to inspect it afterwards.
+    % The 4th argument scopes every file lookup to this session's files.
+    loader.processFolder(DataFolder, OutputPath, BaseName, T.Key{si});
 
-
-    loader.processFolder(DataFolder, OutputPath, BaseName);
-
-    %--- If you want to check raw files one by one--
-   
+    %--- If you want to check raw files one by one (set loader.SessionKey first)--
     %{
+     loader.SessionKey = T.Key{si};
      C = loader.loadComments(DataFolder); %loaded raw comments
      A = loader.loadContinuous(DataFolder); %loaded the raw eye stream
    % channels,Optional1, "*.ns2" or "*.ns4","*.ns6",Optional2, preFix:
@@ -205,6 +235,7 @@ for fi = 1:numel(FolderList)
 
     %---If you want to run the whole process step by step--
     %{
+    loader.SessionKey = T.Key{si};
     loader.load(DataFolder);
     loader.parseEvents();
     loader.parseEye();
@@ -214,13 +245,16 @@ for fi = 1:numel(FolderList)
     loader.prepareExport();
     loader.export(OutputPath, BaseName);
     %}
-    
-    results(end+1) = struct('folder', CurrentFolder, 'status', 'ok', 'message', '');
 
-  catch ME
-    warning('Skipping %s: %s', CurrentFolder, ME.message);
-    results(end+1) = struct('folder', CurrentFolder, 'status', 'failed', 'message', ME.message);
-  end %end try
+    results(end+1) = struct('folder', CurrentFolder, 'session', CurrentSession, ...
+        'status', 'ok', 'message', ''); %#ok<SAGROW>
+
+   catch ME
+    warning('Skipping %s %s: %s', CurrentFolder, CurrentSession, ME.message);
+    results(end+1) = struct('folder', CurrentFolder, 'session', CurrentSession, ...
+        'status', 'failed', 'message', ME.message); %#ok<SAGROW>
+   end %end try
+  end %end per-session loop
 end %end per-folder loop
 
 
@@ -228,8 +262,9 @@ end %end per-folder loop
 fprintf('\n===== Batch summary =====\n');
 for k = 1:numel(results)
     if isempty(results(k).message)
-        fprintf('  [%-6s] %s\n', results(k).status, results(k).folder);
+        fprintf('  [%-6s] %s %s\n', results(k).status, results(k).folder, results(k).session);
     else
-        fprintf('  [%-6s] %s - %s\n', results(k).status, results(k).folder, results(k).message);
+        fprintf('  [%-6s] %s %s - %s\n', results(k).status, results(k).folder, ...
+            results(k).session, results(k).message);
     end
 end
