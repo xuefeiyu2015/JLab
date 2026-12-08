@@ -279,6 +279,12 @@ data_extra =[]; %returned data from another task
 %so it does not collide with the preprocessing config struct above.
 protocol_cfg = [];
 
+% Visual and memory saccade trials are run interleaved and share the visual
+% response, so RFPlot analyzes them together in ONE call (whichever of the two
+% comes first in tasklist triggers it; the other is then skipped).
+saccTasks = {'visual_saccades_experiment', 'memory_saccades_experiment'};
+saccDone  = false;
+
 %Now loop over tasks to rount data into their task-related protocols
 for i = 1:length(tasklist)
     task = tasklist(i);
@@ -287,11 +293,14 @@ for i = 1:length(tasklist)
     % protocol receives data already scoped to its task.
     data_task = SetupDataForTask(data_ana, task);
     switch task
-        case 'visual_saccades_experiment'
-            vse_result = RFPlot(data_task,data_extra,plotFlag,save_path,ReComputeRF);
-        case 'memory_saccades_experiment'
-           % mse_result = FunctionSubtypeIdentify(data_task,protocol_cfg,plotFlag);
-            mse_result = RFPlot(data_task,protocol_cfg,plotFlag,save_path,ReComputeRF);
+        case saccTasks
+            if ~saccDone
+                data_sacc = SetupDataForTask(data_ana, intersect(saccTasks, cellstr(tasklist)));
+                sacc_result = RFPlot(data_sacc,protocol_cfg,plotFlag,save_path,ReComputeRF);
+                saccDone = true;
+            else
+                fprintf('Analyzed together with the other saccade task above.\n');
+            end
         case 'time_delay_experiment'
             tde_result = TimeDiscriminationBehavior(data_task,protocol_cfg,plotFlag);
             tde_ecc_result = TimeDiscriminationEccentricity(data_task,protocol_cfg,plotFlag);
