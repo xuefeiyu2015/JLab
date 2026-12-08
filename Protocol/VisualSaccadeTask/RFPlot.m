@@ -3,7 +3,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 % an interactive per-unit browser built from the OFFLINE spike raster.
 %
 % The two saccade tasks are run intermixed in one block and share the visual
-% response, so the router hands their trials to ONE call. Four figures, all
+% response, so the router hands their trials to ONE call. Five figures, all
 % driven by the control column of the first one:
 %   1. Visual RF map     - aligned on target onset, ALL trials (visual + memory
 %                          saccade), firing in the visual RF window
@@ -11,15 +11,23 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 %   2. Saccade RF map, visual saccade trials  - aligned on saccade onset,
 %   3. Saccade RF map, memory saccade trials  - firing in the saccade RF window
 %                          (default -50..+50 ms): heatmap + spatial PSTHs.
-%   4. RF vs opposite    - visual vs memory saccade PSTH + raster, aligned on
-%                          target onset and on saccade onset: top row in the RF
-%                          sector, bottom row in the opposite sector.
+%   4. RF vs opposite    - PSTH + raster in the RF sector (trial-type colour)
+%                          and the anti-RF sector (gray) overlaid, aligned on
+%                          target onset and on saccade onset: top row visual
+%                          saccade trials, bottom row memory saccade trials.
+%   5. Memory saccade RF - memory saccade trials only, at their own RF (the
+%                          sector with the largest visual-window rate among
+%                          memory saccade trials) vs its anti-RF (gray), one row.
+% Target-aligned PSTHs shade the memory target-on period (0 .. requested
+% target 1 visible duration of the memory trials).
 % The RF is a SECTOR -- one of the 8 x nRings (45 deg wedge x eccentricity band)
-% sectors of the spatial-PSTH panels: the one with the largest mean visual-window
-% firing rate (all trials, target-aligned) among the sectors that hold BOTH visual
-% and memory saccade trials, so the comparison always has both. Pooling a sector
+% sectors of the spatial-PSTH panels -- chosen from the same data as the visual
+% RF map (all trials, target-aligned, visual RF window), whatever trial types it
+% holds: with "Fit RF" on, the sector containing the fitted Gaussian centre;
+% otherwise the sector with the largest mean firing rate. Pooling a sector
 % instead of one exact target position keeps a one-trial position from winning.
-% The opposite is the mirror sector: the wedge 180 deg away, same band.
+% The opposite is the mirror sector: the wedge 180 deg away, same band. The
+% comparison shows whichever trial types each sector holds.
 %
 % Ported from the online reference OnlinePlotBlackRock/jivesLink/
 % plotJivesReceptiveField.m (RF grid, spatial PSTHs, 2-D Gaussian fit), driven by
@@ -120,6 +128,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     mkRel = struct('vis', visualOnsetMarker(cd) - start, ...  % s from trial Start
                    'sac', saccadeOnsetMarker(cd) - start);
     trialSector = sectorOfTrials(pos.theta, pos.rho, P.RHO_EDGES);   % NaN = no target
+    memTargetMs = memoryTargetDuration(cd, isMem);  % shaded on the visual-map PSTHs
 
     % ── Per-unit store + cache seeding ─────────────────────────────────────
     S = repmat(struct('Channel', NaN, 'Unit', NaN, 'Note', '', ...
@@ -177,7 +186,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     fig = figure('Name', 'RF map: visual response (visual + memory saccade trials)', ...
         'Color', 'w', 'Position', [50 40 1700 1150]);
 
-    % --- left control column (drives all four figures) --------------------
+    % --- left control column (drives all five figures) --------------------
     lbl = @(y, s) uicontrol(fig, 'Style', 'text', 'Units', 'normalized', ...
         'Position', [0.01 y 0.14 0.025], 'String', s, 'BackgroundColor', 'w', ...
         'HorizontalAlignment', 'left');
@@ -232,14 +241,21 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     hMS = createMapAxes(uipanel(figMS, 'Units', 'normalized', 'Position', [0.01 0.01 0.98 0.98], ...
         'BackgroundColor', 'w', 'BorderType', 'none'), P.nRings);
 
-    % --- figure 4: visual vs memory saccade, RF row + opposite row ---------
+    % --- figure 4: RF vs anti-RF, visual saccade row + memory saccade row ---
     figCmp = figure('Name', 'RF vs opposite: visual vs memory saccade', 'Color', 'w', ...
         'Position', [170 60 1300 1000]);
-    axCmp  = createCompareAxes(figCmp);          % 2 x 2: (RF, Opp) x (target, saccade)
+    axCmp  = createCompareAxes(figCmp, 2);       % 2 x 2: (VS, MS) x (target, saccade)
+
+    % --- figure 5: memory saccade trials at the memory saccade RF ----------
+    % Its own RF (best sector among memory saccade trials), so it exists even
+    % where the visual saccade trials were not tested.
+    figMsRF = figure('Name', 'Memory saccade RF: memory saccade trials', 'Color', 'w', ...
+        'Position', [250 80 1300 560]);
+    axMsRF  = createCompareAxes(figMsRF, 1);     % 1 x 2: MS x (target, saccade)
 
     % Closing the control figure closes the whole browser.
     fig.CloseRequestFcn = @(~, ~) delete([fig, figVS(isgraphics(figVS)), ...
-        figMS(isgraphics(figMS)), figCmp(isgraphics(figCmp))]);
+        figMS(isgraphics(figMS)), figCmp(isgraphics(figCmp)), figMsRF(isgraphics(figMsRF))]);
     figure(fig);
 
     selectRow(1);
@@ -286,7 +302,18 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 
     function onParamChange(~, ~)
         fitOn = false;                           % a window change invalidates the fit
+        % A PSTH window always covers its RF window: widen it (and show the new
+        % range in its fields) when the RF window was edited past it.
+        q = curParams();
+        coverWin(q.visWin, vpT0, vpT1);
+        coverWin(q.sacWin, spT0, spT1);
         redraw();
+    end
+
+    function coverWin(rfWin, h0, h1)
+        p0 = str2double(h0.String);  p1 = str2double(h1.String);
+        if isfinite(p0) && rfWin(1) < p0;  h0.String = num2str(rfWin(1));  end
+        if isfinite(p1) && rfWin(2) > p1;  h1.String = num2str(rfWin(2));  end
     end
 
     function onToggle(~, ~)
@@ -321,18 +348,31 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
         U = unitResult(r, q, fitOn);
 
         opts = struct('showPSTH', logical(psthChk.Value), 'showRas', logical(rasChk.Value), ...
-            'clr', PSTH_CLR, 'rasClr', RASTER_CLR, 'deg', deg);
+            'clr', PSTH_CLR, 'rasClr', RASTER_CLR, 'deg', deg, ...
+            'vsClr', VS_CLR, 'msClr', MS_CLR, 'shadeMs', [], 'rfWinMs', []);
         ttl = @(s) sprintf('%s   Ch %d  Unit %d', s, chan(r), unit(r));
-        drawMap(hV,  U.vis,  ttl('Visual RF (VS+MS, target-aligned)'), opts, U.loc);
-        drawMap(hVS, U.vsac, ttl('Saccade RF, visual saccade'), opts, []);
-        drawMap(hMS, U.msac, ttl('Saccade RF, memory saccade'), opts, []);
+        optsV = opts;  optsV.shadeMs = [0 memTargetMs];  optsV.rfWinMs = q.visWin;
+        optsS = opts;  optsS.rfWinMs = q.sacWin;
+        optsVS = optsS;  optsVS.clr = VS_CLR;  optsVS.rasClr = 0.35 * VS_CLR + 0.65;
+        optsMS = optsS;  optsMS.clr = MS_CLR;  optsMS.rasClr = 0.35 * MS_CLR + 0.65;
+        drawMap(hV,  U.vis,  ttl('Visual RF (VS+MS, target-aligned)'), optsV, U.loc);
+        drawMap(hVS, U.vsac, ttl('Saccade RF, visual saccade'), optsVS, []);
+        drawMap(hMS, U.msac, ttl('Saccade RF, memory saccade'), optsMS, []);
 
+        shade = [0 memTargetMs];
         C = getCompare(r, q);
         yMax = compareYMax(C);
-        drawCompareRow(axCmp(1, :), C.rf,  'RF',          yMax, VS_CLR, MS_CLR, deg);
-        drawCompareRow(axCmp(2, :), C.opp, 'Opposite RF', yMax, VS_CLR, MS_CLR, deg);
+        drawCompareRow(axCmp(1, :), C, 'VS', 'Visual saccade trials', VS_CLR, yMax, deg, shade);
+        drawCompareRow(axCmp(2, :), C, 'MS', 'Memory saccade trials', MS_CLR, yMax, deg, shade);
         if isgraphics(figCmp)
             sgtitle(figCmp, sprintf('Ch %d  Unit %d   visual vs memory saccade', ...
+                chan(r), unit(r)), 'FontSize', 13, 'FontWeight', 'bold');
+        end
+        Cm = getMemCompare(r, q);
+        yMaxM = compareYMax(Cm);
+        drawCompareRow(axMsRF(1, :), Cm, 'MS', 'Memory saccade trials', MS_CLR, yMaxM, deg, shade);
+        if isgraphics(figMsRF)
+            sgtitle(figMsRF, sprintf('Ch %d  Unit %d   memory saccade trials at the memory saccade RF', ...
                 chan(r), unit(r)), 'FontSize', 13, 'FontWeight', 'bold');
         end
 
@@ -376,8 +416,14 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
                 case 'vsac';  align = 'sac';  sel = isVisT;
                 case 'msac';  align = 'sac';  sel = isMem;
             end
-            mapCache(key) = computeMap(getTc(r), getRate(r, align, rateWin), ...
+            M = computeMap(getTc(r), getRate(r, align, rateWin), ...
                 mkRel.(align), sel, pos, psthWin, P);
+            if strcmp(kind, 'vis')
+                % Visual map: sector PSTHs split by trial type, drawn as two traces.
+                M.grp.VS = computeSectorPSTHs(getTc(r), mkRel.vis, isVisT, trialSector, psthWin, P);
+                M.grp.MS = computeSectorPSTHs(getTc(r), mkRel.vis, isMem,  trialSector, psthWin, P);
+            end
+            mapCache(key) = M;
         end
         M = mapCache(key);
     end
@@ -401,22 +447,38 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
             U.vsac.fit = getFit(r, 'vsac', q.sacWin, q.sacPsth);
             U.msac.fit = getFit(r, 'msac', q.sacWin, q.sacPsth);
         end
-        U.loc = getLoc(r, q);
+        U.loc = getLoc(r, q, doFit);
     end
 
-    function L = getLoc(r, q)
-        % RF + opposite sector from the visual-window rate (cheap: reuses the
-        % cached per-trial rate).
+    function L = getLoc(r, q, doFit)
+        % RF + opposite sector from the visual map's data (cheap: reuses the
+        % cached per-trial rate and fit). doFit: RF = sector of the fit centre.
+        fitSec = NaN;
+        if doFit
+            fitSec = fitCentreSector(getFit(r, 'vis', q.visWin, q.visPsth), P);
+        end
         L = findRFSector(getRate(r, 'vis', q.visWin), trialSector, ...
-            ~isnan(mkRel.vis), isVisT, isMem, P);
+            ~isnan(mkRel.vis), isVisT, isMem, P, fitSec);
     end
 
     function C = getCompare(r, q)
         % Visual vs memory saccade PSTH + raster in the RF and opposite sector.
         % Cheap (two sectors' trials only), so it is not cached separately.
-        L = getLoc(r, q);
+        L = getLoc(r, q, fitOn);
         C.rf  = computeComparison(getTc(r), L.rf,  trialSector, isVisT, isMem, mkRel, q, P);
         C.opp = computeComparison(getTc(r), L.opp, trialSector, isVisT, isMem, mkRel, q, P);
+    end
+
+    function C = getMemCompare(r, q)
+        % Memory saccade trials only, at the memory saccade RF: the sector with
+        % the largest mean visual-window rate among memory saccade trials, and
+        % its mirror sector.
+        L = findRFSector(getRate(r, 'vis', q.visWin), trialSector, ...
+            ~isnan(mkRel.vis) & isMem, false(size(isMem)), isMem, P, NaN);
+        if ~isempty(L.rf);  L.rf.source = 'msrate';  L.opp.source = 'msrate';  end
+        noVS = false(size(isMem));
+        C.rf  = computeComparison(getTc(r), L.rf,  trialSector, noVS, isMem, mkRel, q, P);
+        C.opp = computeComparison(getTc(r), L.opp, trialSector, noVS, isMem, mkRel, q, P);
     end
 
     % ---------------- metrics / persistence -------------------------------
@@ -628,21 +690,9 @@ function M = computeMap(tc, rate, mRel, sel, pos, psthWin, P)
         'rate', condRate, 'n', condCnt);
 
     % Spatial PSTH + raster per sector (trials grouped through their condition).
-    sectorOfTrial = sIdxC(condId);
-    validIdx = find(valid);
-    t_edges = psthWin(1) : P.BIN_MS : psthWin(2);
-    t_c = t_edges(1:end-1) + P.BIN_MS/2;
-    nB  = numel(t_c);
-    psthN = zeros(P.N_SECTORS, 1);
-    psthMean = zeros(P.N_SECTORS, nB);
-    psthSEM  = zeros(P.N_SECTORS, nB);
-    raster   = repmat({{}}, P.N_SECTORS, 1);
-    for s = 1:P.N_SECTORS   % 24 sectors; each one's trials processed vectorized
-        trIdx = validIdx(sectorOfTrial == s);
-        R = computePSTH(tc(trIdx), mRel(trIdx), psthWin, P);
-        psthN(s) = R.n;  psthMean(s, :) = R.mean;  psthSEM(s, :) = R.sem;
-        raster{s} = R.raster;
-    end
+    trialSec = nan(size(valid));
+    trialSec(valid) = sIdxC(condId);
+    SP = computeSectorPSTHs(tc, mRel, valid, trialSec, psthWin, P);
 
     % Panel titles from the actual (theta, rho) of the contributing conditions.
     sectorLabel = repmat({''}, P.N_SECTORS, 1);
@@ -665,8 +715,38 @@ function M = computeMap(tc, rate, mRel, sel, pos, psthWin, P)
     M.tgt_xy  = unique([pos.x(presOK), pos.y(presOK)], 'rows');
     M.nTrials = sum(valid);
     M.peakFR  = max([M.gridSm(:); 0]);
-    M.psth = struct('t', t_c, 'mean', psthMean, 'sem', psthSEM, 'n', psthN, ...
-        'raster', {raster}, 'label', {sectorLabel});
+    M.psth = SP;
+    M.psth.label = sectorLabel;
+end
+
+
+function SP = computeSectorPSTHs(tc, mRel, sel, trialSec, psthWin, P)
+% Smoothed PSTH (mean, sem), trial count and raster for each of the N_SECTORS
+% sectors, from the trials in sel with a sector and a valid marker.
+    valid = sel(:) & ~isnan(trialSec(:)) & ~isnan(mRel(:));
+    validIdx = find(valid);
+    secV = trialSec(validIdx);
+    t_edges = psthWin(1) : P.BIN_MS : psthWin(2);
+    nB = numel(t_edges) - 1;
+    SP = struct('t', t_edges(1:end-1) + P.BIN_MS/2, 'mean', zeros(P.N_SECTORS, nB), ...
+        'sem', zeros(P.N_SECTORS, nB), 'n', zeros(P.N_SECTORS, 1), ...
+        'raster', {repmat({{}}, P.N_SECTORS, 1)});
+    for s = 1:P.N_SECTORS   % 24 sectors; each one's trials processed vectorized
+        trIdx = validIdx(secV == s);
+        R = computePSTH(tc(trIdx), mRel(trIdx), psthWin, P);
+        SP.n(s) = R.n;  SP.mean(s, :) = R.mean;  SP.sem(s, :) = R.sem;
+        SP.raster{s} = R.raster;
+    end
+end
+
+
+function ms = memoryTargetDuration(cd, isMem)
+% Target-on duration (ms) of the memory saccade trials, from the requested
+% Target 1 visible duration: the median if it varies; NaN when unavailable.
+    ms = NaN;
+    if any(isMem) && ismember('Requested_target_1_visible_duration', cd.Properties.VariableNames)
+        ms = median(cd.Requested_target_1_visible_duration(isMem), 'omitnan');
+    end
 end
 
 
@@ -707,13 +787,14 @@ function sec = sectorOfTrials(theta, rho, RHO_EDGES)
 end
 
 
-function L = findRFSector(rate, trialSector, okMarker, isVisT, isMem, P)
-% RF = the sector with the largest mean per-trial rate (visual window, all
-% trials) among sectors holding at least one visual AND one memory saccade
-% trial. Opposite = the mirror sector (octant + 4, same band), whatever it holds.
+function L = findRFSector(rate, trialSector, okMarker, isVisT, isMem, P, fitSec)
+% RF + opposite sector. RF = fitSec when it is a sector index (the fitted RF
+% centre), else the sector with the largest mean per-trial rate (visual window,
+% all trials) among sectors with any trial. Opposite = the mirror sector
+% (octant + 4, same band), whatever it holds.
 % Each is a struct: sector, theta (octant centre), rho [min max] band, rate,
-% nVS, nMS, poly (wedge outline [x y] for the heatmap). L.rf = [] when no sector
-% qualifies; L.opp is then [] too.
+% nVS, nMS, source ('fit' / 'rate'), poly (wedge outline [x y] for the heatmap).
+% L.rf = L.opp = [] when there is no trial and no fit.
     L.rf = [];  L.opp = [];
     nS = P.N_SECTORS;
     ok = okMarker & ~isnan(trialSector) & ~isnan(rate);
@@ -723,16 +804,37 @@ function L = findRFSector(rate, trialSector, okMarker, isVisT, isMem, P)
     nVS  = accumarray(sIdx, double(isVisT(ok)), [nS, 1], @sum, 0);
     nMS  = accumarray(sIdx, double(isMem(ok)),  [nS, 1], @sum, 0);
     secRate = rSum ./ nAll;                      % NaN where empty
-    eligible = nVS > 0 & nMS > 0;
-    if ~any(eligible);  return;  end
-    cand = secRate;  cand(~eligible) = -Inf;
-    [~, s] = max(cand);
+    if isfinite(fitSec)
+        s = fitSec;  src = 'fit';
+    elseif any(nAll > 0)
+        cand = secRate;  cand(nAll == 0) = -Inf;
+        [~, s] = max(cand);  src = 'rate';
+    else
+        return
+    end
 
     describe = @(k) sectorInfo(k, secRate(k), nVS(k), nMS(k), P);
     L.rf = describe(s);
+    L.rf.source = src;
     oct  = ceil(s / P.nRings);  ring = s - (oct - 1) * P.nRings;
     oppS = (mod(oct - 1 + 4, 8)) * P.nRings + ring;
     L.opp = describe(oppS);
+    L.opp.source = src;
+end
+
+
+function sec = fitCentreSector(fitResult, P)
+% Sector holding the fitted Gaussian centre; NaN when the fit is missing or
+% implausible (same acceptance as the heatmap overlay) or the centre is at
+% fixation.
+    sec = NaN;
+    if isempty(fitResult);  return;  end
+    rf = fitResult;
+    if ~(all(isfinite([rf.x0 rf.y0 rf.sx rf.sy])) && rf.sx > 0 && rf.sx < 20 && ...
+            rf.sy > 0 && rf.sy < 20) || hypot(rf.x0, rf.y0) == 0
+        return
+    end
+    sec = sectorOfTrials(mod(atan2d(rf.y0, rf.x0), 360), hypot(rf.x0, rf.y0), P.RHO_EDGES);
 end
 
 
@@ -790,11 +892,11 @@ end
 function s = locString(L, deg)
 % Status lines for the RF / opposite sectors.
     if isempty(L.rf)
-        s = sprintf('RF sector: none holds both\nvisual and memory saccade trials');
+        s = 'RF sector: none (no trials)';
         return
     end
-    s = sprintf('RF  %s  %.1f Hz\nOpp %s  %.1f Hz', sectorStr(L.rf, deg), L.rf.rate, ...
-        sectorStr(L.opp, deg), L.opp.rate);
+    s = sprintf('RF  %s  %.1f Hz (%s)\nOpp %s  %.1f Hz', sectorStr(L.rf, deg), L.rf.rate, ...
+        L.rf.source, sectorStr(L.opp, deg), L.opp.rate);
 end
 
 
@@ -850,15 +952,20 @@ function h = createMapAxes(pnl, nRings)
 end
 
 
-function ax = createCompareAxes(f)
-% 2 x 2 panels: row 1 = RF sector, row 2 = opposite sector; column 1 = aligned
-% on target onset, column 2 = aligned on saccade onset.
-    ax = gobjects(2, 2);
-    xs = [0.06 0.55];  ys = [0.53 0.06];
-    for i = 1:2
+function ax = createCompareAxes(f, nRows)
+% nRows x 2 panels (one row per trial type); column 1 = aligned on target
+% onset, column 2 = aligned on saccade onset.
+    ax = gobjects(nRows, 2);
+    xs = [0.06 0.55];
+    if nRows == 1
+        ys = 0.12;  hgt = 0.66;
+    else
+        ys = [0.53 0.06];  hgt = 0.31;
+    end
+    for i = 1:nRows
         for j = 1:2
             ax(i, j) = axes('Parent', f, 'Units', 'normalized', ...
-                'Position', [xs(j) ys(i) 0.42 0.31]);
+                'Position', [xs(j) ys(i) 0.42 hgt]);
         end
     end
 end
@@ -873,13 +980,39 @@ function drawMap(h, M, titleStr, opts, loc)
         plot(h.HM, loc.rf.poly(:, 1),  loc.rf.poly(:, 2),  'm-', 'LineWidth', 2.5);
         plot(h.HM, loc.opp.poly(:, 1), loc.opp.poly(:, 2), 'c--', 'LineWidth', 2.5);
     end
-    allMax = max(max(M.psth.mean + M.psth.sem, [], 2));
-    if isempty(allMax) || isnan(allMax) || allMax <= 0;  allMax = 1;  end
+    % Traces per panel: visual + memory saccade when the map carries the split
+    % (visual map), else the map's single PSTH.
+    if isfield(M, 'grp')
+        G = {M.grp.VS, opts.vsClr, 'VS'; M.grp.MS, opts.msClr, 'MS'};
+        % Colour key in the control column (free space; under the heatmap it
+        % would collide with the panel titles).
+        key = {sprintf('{\\color[rgb]{%g %g %g}\\bf---} visual saccade', opts.vsClr), ...
+               sprintf('{\\color[rgb]{%g %g %g}\\bf---} memory saccade', opts.msClr)};
+        if numel(opts.shadeMs) == 2 && all(isfinite(opts.shadeMs))
+            key{end + 1} = sprintf('{\\color[rgb]{0.6 0.6 0.6}%s} memory target on, 0-%g ms', char(9632), ...
+                opts.shadeMs(2));
+        end
+        key{end + 1} = sprintf('{\\color[rgb]{0.1 0.65 0.3}\\bf---} RF window, %g-%g ms', opts.rfWinMs);
+        f = ancestor(h.HM, 'figure');
+        delete(findall(f, 'Tag', 'RFPlotPsthKey'));
+        annotation(f, 'textbox', [0.01 0.04 0.14 0.11], 'String', key, 'Tag', 'RFPlotPsthKey', ...
+            'Interpreter', 'tex', 'FontSize', 10, 'EdgeColor', 'none', 'VerticalAlignment', 'top', ...
+            'FitBoxToText', 'on');   % no wrapping: a wrap would split the TeX markup
+    else
+        G = {M.psth, opts.clr, ''};
+    end
+    allMax = max(cellfun(@(g) max([g.mean(:) + g.sem(:); 0]), G(:, 1)));
+    if ~(allMax > 0);  allMax = 1;  end
     yl = [0, allMax * 1.1];
     for s = 1:numel(h.PS)
-        drawSectorPanel(h.PS(s), M.psth.t, M.psth.mean(s, :), M.psth.sem(s, :), ...
-            M.psth.n(s), M.psth.label{s}, yl, h.showX(s), opts.showPSTH, opts.showRas, ...
-            M.psth.raster{s}, opts.clr, opts.rasClr);
+        tr = struct('mn', {}, 'se', {}, 'n', {}, 'raster', {}, 'clr', {}, 'name', {});
+        for g = 1:size(G, 1)
+            tr(g) = struct('mn', G{g, 1}.mean(s, :), 'se', G{g, 1}.sem(s, :), ...
+                'n', G{g, 1}.n(s), 'raster', {G{g, 1}.raster{s}}, 'clr', G{g, 2}, ...
+                'name', G{g, 3});
+        end
+        drawSectorPanel(h.PS(s), M.psth.t, tr, M.psth.label{s}, yl, h.showX(s), ...
+            opts.showPSTH, opts.showRas, opts.rasClr, opts.shadeMs, opts.rfWinMs);
     end
 end
 
@@ -922,57 +1055,69 @@ function plotHeatmap(ax, M, titleStr, deg)
 end
 
 
-function drawCompareRow(ax, C, whereStr, yMax, vsClr, msClr, deg)
-% One row of the comparison figure: visual- vs memory-saccade PSTH (mean +- SEM)
-% with their rasters stacked above the PSTH in the same axes, for both
-% alignments, labelled with its sector.
+function drawCompareRow(ax, C, grp, rowStr, clr, yMax, deg, shadeMs)
+% One row: trials of type grp ('VS' / 'MS'), RF sector (colour clr) vs
+% anti-RF sector (gray) overlaid, PSTH (mean +- SEM) with their rasters
+% stacked above, for both alignments. shadeMs: memory target-on span, shaded
+% on the target-aligned panel of a memory saccade row with trials.
     if ~all(isgraphics(ax));  return;  end
-    if isempty(C.loc)
-        locStr = 'no sector holds both visual and memory saccade trials';
+    if isempty(C.rf.loc)
+        locStr = 'no trials';
     else
-        locStr = sprintf('sector %s   (mean %.1f Hz in visual window)', ...
-            sectorStr(C.loc, deg), C.loc.rate);
+        srcStr = struct('fit', 'RF fit centre', 'rate', 'peak firing rate', ...
+            'msrate', 'peak firing rate, memory saccade trials');
+        locStr = sprintf('RF %s  |  anti-RF %s   (RF from %s)', sectorStr(C.rf.loc, deg), ...
+            sectorStr(C.opp.loc, deg), srcStr.(C.rf.loc.source));
     end
     names = {'vis', 'Aligned on target onset (ms)'; 'sac', 'Aligned on saccade onset (ms)'};
+    gray = [0.55 0.55 0.55];
     for a = 1:2
-        A = C.(names{a, 1});
-        drawComparePanel(ax(a), A.VS, A.MS, yMax, vsClr, msClr, names{a, 2});
+        RF  = C.rf.(names{a, 1}).(grp);
+        Opp = C.opp.(names{a, 1}).(grp);
+        doShade = a == 1 && strcmp(grp, 'MS') && RF.n + Opp.n > 0;
+        drawComparePanel(ax(a), {RF, clr, 'RF'; Opp, gray, 'anti-RF'}, yMax, names{a, 2}, ...
+            ternary(doShade, shadeMs, []));
     end
-    text(ax(1), 0, 1.2, sprintf('%s   %s', whereStr, locStr), 'Units', 'normalized', ...
+    text(ax(1), 0, 1.2, sprintf('%s   %s', rowStr, locStr), 'Units', 'normalized', ...
         'FontSize', 11, 'FontWeight', 'bold', 'HorizontalAlignment', 'left', ...
         'VerticalAlignment', 'bottom');
 end
 
 
-function drawComparePanel(ax, VS, MS, yMax, vsClr, msClr, xLabelStr)
-% PSTHs in [0, yMax]; raster band above (memory saccade rows, then visual
-% saccade rows on top), one tick row per trial.
+function drawComparePanel(ax, G, yMax, xLabelStr, shadeMs)
+% PSTHs in [0, yMax] with a raster band above. G: rows {R, colour, name}, R a
+% computePSTH result; raster rows stacked with G(1) on top, one tick row per
+% trial; legend in G order. shadeMs: gray span over the panel ([] = none).
     cla(ax, 'reset');  hold(ax, 'on');
-    t = VS.t;
+    t = G{1, 1}.t;
     rasH  = yMax * 0.9;                 % raster band height
     base  = yMax * 1.05;                % raster band bottom
-    nTot  = max(VS.n + MS.n, 1);
-    rowH  = rasH / nTot;
-    rows  = {MS, msClr, 0; VS, vsClr, MS.n};
-    for g = 1:2
-        R = rows{g, 1};
+    if numel(shadeMs) == 2 && all(isfinite(shadeMs))
+        patch(ax, shadeMs([1 2 2 1]), [0 0 1 1] * (base + rasH), [0.5 0.5 0.5], ...
+            'FaceAlpha', 0.12, 'EdgeColor', 'none');
+    end
+    ns    = cellfun(@(R) R.n, G(:, 1));
+    rowH  = rasH / max(sum(ns), 1);
+    off   = flipud(cumsum(flipud([ns(2:end); 0])));   % rows below each group
+    for g = 1:size(G, 1)
+        R = G{g, 1};
         if R.n == 0;  continue;  end
         lens = cellfun(@numel, R.raster);
         x = [R.raster{:}];
         if isempty(x);  continue;  end
-        rowOf = repelem((1:R.n) + rows{g, 3}, lens);
+        rowOf = repelem((1:R.n) + off(g), lens);
         y0 = base + (rowOf - 1) * rowH;
         plot(ax, [x; x; nan(size(x))], [y0 + 0.1*rowH; y0 + 0.9*rowH; nan(size(x))], ...
-            '-', 'Color', rows{g, 2}, 'LineWidth', 0.6);
+            '-', 'Color', G{g, 2}, 'LineWidth', 0.6);
     end
     hv = gobjects(0);  lg = {};
-    for g = [2 1]                        % legend order: VS, MS
-        R = rows{g, 1};
+    for g = size(G, 1):-1:1              % first group drawn last (on top)
+        R = G{g, 1};
         if R.n == 0;  continue;  end
-        fill(ax, [t, fliplr(t)], [R.mean + R.sem, fliplr(R.mean - R.sem)], rows{g, 2}, ...
+        fill(ax, [t, fliplr(t)], [R.mean + R.sem, fliplr(R.mean - R.sem)], G{g, 2}, ...
             'FaceAlpha', 0.2, 'EdgeColor', 'none');
-        hv(end+1) = plot(ax, t, R.mean, 'Color', rows{g, 2}, 'LineWidth', 1.8); %#ok<AGROW>
-        lg{end+1} = sprintf('%s (n=%d)', ternary(g == 2, 'Visual saccade', 'Memory saccade'), R.n); %#ok<AGROW>
+        hv = [plot(ax, t, R.mean, 'Color', G{g, 2}, 'LineWidth', 1.8), hv]; %#ok<AGROW>
+        lg = [{sprintf('%s (n=%d)', G{g, 3}, R.n)}, lg]; %#ok<AGROW>
     end
     plot(ax, [0 0], [0, base + rasH], '--', 'Color', [0.5 0.5 0.5], 'LineWidth', 0.8);
     plot(ax, [t(1) - 5, t(end) + 5], [1 1] * yMax * 1.02, '-', 'Color', [0.85 0.85 0.85]);
@@ -996,34 +1141,61 @@ function out = ternary(c, a, b)
 end
 
 
-function drawSectorPanel(ax, t_c, mn, se, n, label, yl, showX, showPSTH, showRaster, rasterCell, clr, rasterClr)
-% One spatial-PSTH panel: optional light raster behind, optional mean +- SEM band,
-% zero line, sector label + trial count. At least one of PSTH / raster is on.
+function drawSectorPanel(ax, t_c, tr, label, yl, showX, showPSTH, showRaster, rasterClr, shadeMs, rfWinMs)
+% One spatial-PSTH panel. tr: one entry per trace (mn, se, n, raster, clr, name).
+% Optional shaded span shadeMs ([] = none; drawn only when a trace named 'MS'
+% has trials), RF window rfWinMs as a green bar on the x-axis (the window the
+% heatmap averages), optional raster behind (one trace: rasterClr; several:
+% each trace's own colour, rows stacked in trace order), mean +- SEM per trace,
+% zero line, sector label + trial counts.
     cla(ax, 'reset');  hold(ax, 'on');
 
-    if showRaster && ~isempty(rasterCell)
-        nT = numel(rasterCell);
-        h  = yl(2) / max(nT, 1);
-        lens = cellfun(@numel, rasterCell);
-        x = [rasterCell{:}];
-        if ~isempty(x)
-            yc = repelem(yl(2) * ((1:nT) - 0.5) / nT, lens);
-            plot(ax, [x; x; nan(size(x))], [yc - h*0.45; yc + h*0.45; nan(size(x))], ...
-                '-', 'Color', rasterClr, 'LineWidth', 0.5);
+    % The shade marks the memory target-on period: only where memory trials are.
+    hasMS = any(strcmp({tr.name}, 'MS') & [tr.n] > 0);
+    if hasMS && numel(shadeMs) == 2 && all(isfinite(shadeMs))
+        patch(ax, shadeMs([1 2 2 1]), yl([1 1 2 2]), [0.5 0.5 0.5], ...
+            'FaceAlpha', 0.12, 'EdgeColor', 'none');
+    end
+
+    if showRaster
+        nT = sum([tr.n]);  row0 = 0;
+        for g = 1:numel(tr)
+            rc = tr(g).raster;
+            if isempty(rc);  continue;  end
+            x = [rc{:}];
+            if ~isempty(x)
+                yc = repelem(yl(2) * (row0 + (1:numel(rc)) - 0.5) / nT, cellfun(@numel, rc));
+                h = yl(2) / nT;
+                c = ternary(numel(tr) == 1, rasterClr, 0.35 * tr(g).clr + 0.65);
+                plot(ax, [x; x; nan(size(x))], [yc - h*0.45; yc + h*0.45; nan(size(x))], ...
+                    '-', 'Color', c, 'LineWidth', 0.5);
+            end
+            row0 = row0 + numel(rc);
         end
     end
 
-    if showPSTH && n > 0
-        fill(ax, [t_c, fliplr(t_c)], [mn + se, fliplr(mn - se)], clr, ...
-            'FaceAlpha', 0.25, 'EdgeColor', 'none');
-        plot(ax, t_c, mn, 'Color', clr, 'LineWidth', 1.2);
+    if showPSTH
+        for g = 1:numel(tr)
+            if tr(g).n == 0;  continue;  end
+            fill(ax, [t_c, fliplr(t_c)], [tr(g).mn + tr(g).se, fliplr(tr(g).mn - tr(g).se)], ...
+                tr(g).clr, 'FaceAlpha', 0.2, 'EdgeColor', 'none');
+            plot(ax, t_c, tr(g).mn, 'Color', tr(g).clr, 'LineWidth', 1.2);
+        end
     end
     plot(ax, [0 0], yl, '--', 'Color', [0.6 0.6 0.6], 'LineWidth', 0.8);
+    if numel(rfWinMs) == 2
+        plot(ax, rfWinMs, [1 1] * yl(2) * 0.015, '-', 'Color', [0.1 0.65 0.3], 'LineWidth', 3);
+    end
 
     xlim(ax, [t_c(1), t_c(end)]);
     ylim(ax, yl);
-    title(ax, sprintf('%s  n=%d', label, n), 'FontSize', 8, 'FontWeight', 'bold');
-    set(ax, 'TickDir', 'out', 'FontSize', 6, 'Box', 'on');
+    if numel(tr) == 1
+        nStr = sprintf('n=%d', tr.n);
+    else
+        nStr = strjoin(arrayfun(@(g) sprintf('%s %d', g.name, g.n), tr, 'UniformOutput', false), ' / ');
+    end
+    title(ax, sprintf('%s  %s', label, nStr), 'FontSize', 8, 'FontWeight', 'bold');
+    set(ax, 'TickDir', 'out', 'FontSize', 6, 'Box', 'on', 'Layer', 'top');
     if ~showX;  set(ax, 'XTickLabel', []);  end
 end
 

@@ -48,6 +48,11 @@ Session = 't1151';%t1151
 
 SkipEyeSegment = false; %Skip eye processing
 SkipPhotodiode = false; %Skip photo-diode processing
+% true = no quality-check figures at all (behavior, eye, photodiode, spike
+% navigator, saccade/RT incl. the error check): preprocessing still runs (or
+% loads its cache) and the run goes straight to the task router. Overrides
+% each block's .Plot below; the protocol plots stay under plotFlag.
+SkipQualityVisualization = true;
 
 %% -------------------------------------------------------------------------
 %% 3. PREPROCESSING CONFIGURATION -- one struct per block
@@ -126,6 +131,13 @@ cfg.RT = struct( ...            % reads no export -- consumes the calibrated eye
 cfg.Screen = struct( ...        % were hardcoded inside ScreenSession
     'RemoveTaskLessThanTrials', 3, ...   % drop tasks with fewer successful trials
     'RemoveAvgFRLessThan',      1);      % Hz; drop units firing slower than this
+
+if SkipQualityVisualization     % one switch for every QC figure (see top)
+    for blk = {'Behavior', 'Eye', 'Photodiode', 'Spike', 'RT'}
+        cfg.(blk{1}).Plot = false;
+    end
+    cfg.RT.ErrorCheck = false;
+end
 
 % The task router is analysis, not preprocessing, so its flags stay standalone.
 TaskRouter  = true;   % turn on the task router for individual task based analysis
