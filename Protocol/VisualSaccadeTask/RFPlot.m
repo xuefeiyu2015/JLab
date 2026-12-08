@@ -3,7 +3,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 % an interactive per-unit browser built from the OFFLINE spike raster.
 %
 % The two saccade tasks are run intermixed in one block and share the visual
-% response, so the router hands their trials to ONE call. Five figures, all
+% response, so the router hands their trials to ONE call. Four figures, all
 % driven by the control column of the first one:
 %   1. Visual RF map     - aligned on target onset, ALL trials (visual + memory
 %                          saccade), firing in the visual RF window
@@ -11,10 +11,9 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 %   2. Saccade RF map, visual saccade trials  - aligned on saccade onset,
 %   3. Saccade RF map, memory saccade trials  - firing in the saccade RF window
 %                          (default -50..+50 ms): heatmap + spatial PSTHs.
-%   4. RF location       - visual vs memory saccade PSTH + raster at the RF,
-%                          aligned on visual onset and on saccade onset.
-%   5. Opposite location - the same, 180 deg from the RF at the same
-%                          eccentricity.
+%   4. RF vs opposite    - visual vs memory saccade PSTH + raster, aligned on
+%                          target onset and on saccade onset: top row in the RF
+%                          sector, bottom row in the opposite sector.
 % The RF is a SECTOR -- one of the 8 x nRings (45 deg wedge x eccentricity band)
 % sectors of the spatial-PSTH panels: the one with the largest mean visual-window
 % firing rate (all trials, target-aligned) among the sectors that hold BOTH visual
@@ -25,8 +24,9 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 % Ported from the online reference OnlinePlotBlackRock/jivesLink/
 % plotJivesReceptiveField.m (RF grid, spatial PSTHs, 2-D Gaussian fit), driven by
 % the exported online_spike product (data.spike) and the trials table
-% (data.comments). The navigator, note field, per-unit caching and cross-task
-% summary CSV mirror spikeCheck.m.
+% (data.comments). The navigator, per-unit caching and cross-task summary CSV
+% mirror spikeCheck.m. The summary is written by the headless path
+% (plotFlag = false); its Note column is left empty.
 %
 %   data     - struct from BlackRockFileAnalyzer, scoped by SetupDataForTask to the
 %              saccade task(s): .spike (online_spike raster) and .comments (trials
@@ -68,7 +68,6 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     MS_CLR       = [0.85 0.33 0.10];  % memory saccade
     PSTH_CLR     = [0.20 0.50 0.90];  % spatial PSTHs in the maps
     RASTER_CLR   = [0.75 0.80 0.92];
-    WAVE_FS      = 30000;             % Blackrock NEV waveform sample rate (Hz)
 
     P = struct();                     % map/PSTH constants for the pure helpers
     P.BIN_MS        = 10;
@@ -122,7 +121,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
                    'sac', saccadeOnsetMarker(cd) - start);
     trialSector = sectorOfTrials(pos.theta, pos.rho, P.RHO_EDGES);   % NaN = no target
 
-    % ── Per-unit store + note / cache seeding ─────────────────────────────
+    % ── Per-unit store + cache seeding ─────────────────────────────────────
     S = repmat(struct('Channel', NaN, 'Unit', NaN, 'Note', '', ...
         'rf_x0', NaN, 'rf_y0', NaN, 'rf_sx', NaN, 'rf_sy', NaN, ...
         'rf_A', NaN, 'rf_B', NaN, 'rf_peakFR', NaN, 'nTrials', NaN, ...
@@ -132,18 +131,14 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
         'vsac_peakFR', NaN, 'msac_peakFR', NaN, 'nVS', NaN, 'nMS', NaN), nRow, 1);
 
     if isempty(savePath)
-        noteFile  = '';
         cacheFile = '';
     else
-        noteFile  = fullfile(savePath, 'AnalysisCache', 'unit_rf_notes.csv');
         cacheFile = fullfile(savePath, 'AnalysisCache', ...
             sprintf('RFSummary_%s.mat', ACTIVE_TASK));
     end
-    notes = loadNotes(noteFile, chan, unit);
     for k = 1:nRow
         S(k).Channel = chan(k);
         S(k).Unit    = unit(k);
-        S(k).Note    = notes{k};
     end
 
     % Computed-result caches, keyed by unit + the exact inputs (data is fixed for
@@ -182,7 +177,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     fig = figure('Name', 'RF map: visual response (visual + memory saccade trials)', ...
         'Color', 'w', 'Position', [50 40 1700 1150]);
 
-    % --- left control column (drives all five figures) --------------------
+    % --- left control column (drives all four figures) --------------------
     lbl = @(y, s) uicontrol(fig, 'Style', 'text', 'Units', 'normalized', ...
         'Position', [0.01 y 0.14 0.025], 'String', s, 'BackgroundColor', 'w', ...
         'HorizontalAlignment', 'left');
@@ -219,16 +214,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     uicontrol(fig, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.01 0.410 0.14 0.040], ...
         'String', 'Fit RF (2D Gaussian)', 'BackgroundColor', [0.30 0.70 0.40], ...
         'ForegroundColor', 'w', 'Callback', @(~,~) onFitRF());
-    uicontrol(fig, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.01 0.365 0.14 0.040], ...
-        'String', 'Show waveform', 'Callback', @(~,~) onShowWaveform());
-    uicontrol(fig, 'Style', 'pushbutton', 'Units', 'normalized', 'Position', [0.01 0.320 0.14 0.040], ...
-        'String', 'Export RF summary', 'Callback', @(~,~) onExport());
-
-    lbl(0.285, 'Note');
-    noteEdit = uicontrol(fig, 'Style', 'edit', 'Units', 'normalized', 'Position', [0.01 0.205 0.14 0.078], ...
-        'String', '', 'Max', 2, 'Min', 0, 'HorizontalAlignment', 'left', 'Callback', @(~,~) onNote());
-
-    statusTxt = uicontrol(fig, 'Style', 'text', 'Units', 'normalized', 'Position', [0.01 0.030 0.14 0.165], ...
+    statusTxt = uicontrol(fig, 'Style', 'text', 'Units', 'normalized', 'Position', [0.01 0.180 0.14 0.170], ...
         'String', '', 'BackgroundColor', 'w', 'HorizontalAlignment', 'left', 'FontSize', 9);
 
     % --- figure 1 plot panel: visual RF map ------------------------------
@@ -246,17 +232,14 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     hMS = createMapAxes(uipanel(figMS, 'Units', 'normalized', 'Position', [0.01 0.01 0.98 0.98], ...
         'BackgroundColor', 'w', 'BorderType', 'none'), P.nRings);
 
-    % --- figures 4-5: visual vs memory saccade at RF / opposite ------------
-    figRF  = figure('Name', 'RF location: visual vs memory saccade', 'Color', 'w', ...
-        'Position', [170 100 1300 560]);
-    axRF   = createCompareAxes(figRF);
-    figOpp = figure('Name', 'Opposite of RF: visual vs memory saccade', 'Color', 'w', ...
-        'Position', [210 120 1300 560]);
-    axOpp  = createCompareAxes(figOpp);
+    % --- figure 4: visual vs memory saccade, RF row + opposite row ---------
+    figCmp = figure('Name', 'RF vs opposite: visual vs memory saccade', 'Color', 'w', ...
+        'Position', [170 60 1300 1000]);
+    axCmp  = createCompareAxes(figCmp);          % 2 x 2: (RF, Opp) x (target, saccade)
 
     % Closing the control figure closes the whole browser.
     fig.CloseRequestFcn = @(~, ~) delete([fig, figVS(isgraphics(figVS)), ...
-        figMS(isgraphics(figMS)), figRF(isgraphics(figRF)), figOpp(isgraphics(figOpp))]);
+        figMS(isgraphics(figMS)), figCmp(isgraphics(figCmp))]);
     figure(fig);
 
     selectRow(1);
@@ -298,7 +281,6 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
         us              = unit(chan == chan(r));
         unitList.String = cellstr(num2str(us));
         unitList.Value  = find(us == unit(r), 1);
-        noteEdit.String = S(r).Note;
         redraw();
     end
 
@@ -320,50 +302,8 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
         redraw();
     end
 
-    function onNote()
-        r  = curRow;
-        nt = noteEdit.String;
-        if iscell(nt);            nt = strjoin(nt, ' ');
-        elseif size(nt, 1) > 1;   nt = strjoin(cellstr(nt), ' ');  end
-        S(r).Note = strtrim(regexprep(nt, '\s+', ' '));
-        saveNotes(noteFile, chan, unit, S);
-    end
 
-    function onShowWaveform()
-        r = curRow;
-        if ~isfield(spike.info, 'MeanWaveform') || isempty(spike.info.MeanWaveform) ...
-                || r > size(spike.info.MeanWaveform, 1)
-            statusTxt.String = 'No MeanWaveform in spike.info.';
-            return
-        end
-        w   = spike.info.MeanWaveform(r, :);
-        tms = (0:numel(w)-1) / WAVE_FS * 1000;
-        wfig = figure('Name', sprintf('Average waveform  Ch %d Unit %d', chan(r), unit(r)), ...
-            'Color', 'w', 'Position', [200 200 480 360]);
-        wax = axes('Parent', wfig);
-        plot(wax, tms, w, 'k', 'LineWidth', 1.5);
-        xlabel(wax, 'Time (ms)');  ylabel(wax, '\muV');
-        title(wax, sprintf('Mean waveform  Ch %d Unit %d', chan(r), unit(r)));
-        grid(wax, 'on');  box(wax, 'off');
-    end
 
-    function onExport()
-        if isempty(savePath)
-            statusTxt.String = 'No savePath: cannot export.';
-            return
-        end
-        set(fig, 'Pointer', 'watch');  drawnow;
-        q = curParams();
-        master = exportRF(q.visWin, q.sacWin, q.visPsth, q.sacPsth);
-        saveNotes(noteFile, chan, unit, S);
-        set(fig, 'Pointer', 'arrow');
-        if isempty(master)
-            statusTxt.String = 'RF summary export produced nothing.';
-        else
-            statusTxt.String = {'RF summary exported:'; master};
-            fprintf('Exported %s\n', master);
-        end
-    end
 
     function q = curParams()
         % Read the four window fields; an unparsable field falls back to its default.
@@ -389,8 +329,12 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 
         C = getCompare(r, q);
         yMax = compareYMax(C);
-        drawCompareFigure(axRF,  C.rf,  'RF',          yMax, VS_CLR, MS_CLR, deg, chan(r), unit(r));
-        drawCompareFigure(axOpp, C.opp, 'Opposite RF', yMax, VS_CLR, MS_CLR, deg, chan(r), unit(r));
+        drawCompareRow(axCmp(1, :), C.rf,  'RF',          yMax, VS_CLR, MS_CLR, deg);
+        drawCompareRow(axCmp(2, :), C.opp, 'Opposite RF', yMax, VS_CLR, MS_CLR, deg);
+        if isgraphics(figCmp)
+            sgtitle(figCmp, sprintf('Ch %d  Unit %d   visual vs memory saccade', ...
+                chan(r), unit(r)), 'FontSize', 13, 'FontWeight', 'bold');
+        end
 
         storeMetrics(r, U, q);
         statusTxt.String = sprintf(['Ch %d  Unit %d   (%d / %d units)\n' ...
@@ -907,10 +851,16 @@ end
 
 
 function ax = createCompareAxes(f)
-% Two panels: aligned on visual onset (left) and on saccade onset (right).
-    ax = gobjects(1, 2);
-    ax(1) = axes('Parent', f, 'Units', 'normalized', 'Position', [0.06 0.12 0.42 0.72]);
-    ax(2) = axes('Parent', f, 'Units', 'normalized', 'Position', [0.55 0.12 0.42 0.72]);
+% 2 x 2 panels: row 1 = RF sector, row 2 = opposite sector; column 1 = aligned
+% on target onset, column 2 = aligned on saccade onset.
+    ax = gobjects(2, 2);
+    xs = [0.06 0.55];  ys = [0.53 0.06];
+    for i = 1:2
+        for j = 1:2
+            ax(i, j) = axes('Parent', f, 'Units', 'normalized', ...
+                'Position', [xs(j) ys(i) 0.42 0.31]);
+        end
+    end
 end
 
 
@@ -948,7 +898,13 @@ function plotHeatmap(ax, M, titleStr, deg)
     colormap(ax, 'parula');
     cb = colorbar(ax, 'Location', 'eastoutside');
     cb.Label.String = 'FR (sp/s)';
-    set(ax, 'XTick', [], 'YTick', []);
+    % Screen coordinates in deg, fixation at (0, 0): the map spans +-20 deg.
+    % Units go on the tick labels: an axis label would collide with the PSTH
+    % panel titles packed around the heatmap.
+    tk = -20:10:20;
+    tl = arrayfun(@(v) sprintf('%d%s', v, deg), tk, 'UniformOutput', false);
+    set(ax, 'XTick', tk, 'YTick', tk, 'XTickLabel', tl, 'YTickLabel', tl, ...
+        'TickDir', 'out', 'FontSize', 8);
     box(ax, 'on');
 
     rf   = M.fit;
@@ -966,9 +922,10 @@ function plotHeatmap(ax, M, titleStr, deg)
 end
 
 
-function drawCompareFigure(ax, C, whereStr, yMax, vsClr, msClr, deg, ch, un)
-% One comparison figure: visual- vs memory-saccade PSTH (mean +- SEM) with their
-% rasters stacked above the PSTH in the same axes, for both alignments.
+function drawCompareRow(ax, C, whereStr, yMax, vsClr, msClr, deg)
+% One row of the comparison figure: visual- vs memory-saccade PSTH (mean +- SEM)
+% with their rasters stacked above the PSTH in the same axes, for both
+% alignments, labelled with its sector.
     if ~all(isgraphics(ax));  return;  end
     if isempty(C.loc)
         locStr = 'no sector holds both visual and memory saccade trials';
@@ -981,8 +938,9 @@ function drawCompareFigure(ax, C, whereStr, yMax, vsClr, msClr, deg, ch, un)
         A = C.(names{a, 1});
         drawComparePanel(ax(a), A.VS, A.MS, yMax, vsClr, msClr, names{a, 2});
     end
-    sgtitle(ancestor(ax(1), 'figure'), sprintf('Ch %d  Unit %d   %s  %s', ch, un, whereStr, locStr), ...
-        'FontSize', 12, 'FontWeight', 'bold');
+    text(ax(1), 0, 1.2, sprintf('%s   %s', whereStr, locStr), 'Units', 'normalized', ...
+        'FontSize', 11, 'FontWeight', 'bold', 'HorizontalAlignment', 'left', ...
+        'VerticalAlignment', 'bottom');
 end
 
 
@@ -1150,63 +1108,5 @@ function fitResult = fitGaussian2D(gridFR_sm, GRID_CTRS)
             'sx', abs(pFit(4)), 'sy', abs(pFit(5)), 'A', pFit(1), 'B', pFit(6));
     catch
         fitResult = [];
-    end
-end
-
-
-% =========================================================================
-% Per-unit note persistence (unit_rf_notes.csv)
-% =========================================================================
-function notes = loadNotes(noteFile, chan, unit)
-% Seed per-unit notes from the saved CSV, matched by (Channel, Unit).
-    n = numel(chan);
-    notes = repmat({''}, n, 1);
-    if isempty(noteFile) || exist(noteFile, 'file') ~= 2
-        return
-    end
-    try
-        Tb = readtable(noteFile, 'TextType', 'string');
-    catch
-        return
-    end
-    if isempty(Tb) || ~all(ismember({'Channel', 'Unit'}, Tb.Properties.VariableNames))
-        return
-    end
-    [tf, loc] = ismember([chan, unit], [Tb.Channel, Tb.Unit], 'rows');
-    hasNote   = ismember('Note', Tb.Properties.VariableNames);
-    for k = find(tf(:).')
-        if hasNote;  notes{k} = safeStr(Tb.Note(loc(k)));  end
-    end
-end
-
-
-function saveNotes(noteFile, chan, unit, S)
-% Persist units that carry a note, overwriting so a cleared note disappears.
-    if isempty(noteFile);  return;  end
-    hasNote = ~cellfun(@isempty, {S.Note});
-    Tb = table(chan(hasNote), unit(hasNote), string({S(hasNote).Note})', ...
-        'VariableNames', {'Channel', 'Unit', 'Note'});
-    try
-        noteDir = fileparts(noteFile);
-        if ~isempty(noteDir) && ~exist(noteDir, 'dir');  mkdir(noteDir);  end
-        writetable(Tb, noteFile);
-    catch ME
-        warning('RFPlot:saveNotes', 'Could not write %s: %s', noteFile, ME.message);
-    end
-end
-
-
-function s = safeStr(x)
-% Coerce a table cell (string / char / cellstr / NaN) to a plain char row.
-    if isstring(x)
-        if ismissing(x);  s = '';  else;  s = char(x);  end
-    elseif iscell(x)
-        s = char(x);
-    elseif ischar(x)
-        s = x;
-    elseif isnumeric(x) && all(isnan(x))
-        s = '';
-    else
-        s = char(string(x));
     end
 end
