@@ -86,7 +86,9 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     P.RHO_EDGES     = [0, 8, 14, 25];  % deg; band upper edge inclusive per band
     P.nRings        = numel(P.RHO_EDGES) - 1;
     P.N_SECTORS     = 8 * P.nRings;    % 8 compass octants x nRings rho bands
-    P.RF_EXTRAP_MIN = 10;
+    P.RF_NEAR_DEG     = 3;             % deg; tested region = hull + this fringe
+    P.RF_EXTRAP_MAX_DEG = 8;           % deg; no map value farther than this from a target
+    P.RF_EXTRAP_SIGMA = 4;             % deg; distance falloff of the extrapolation weights
     % Nominal octant thetas (secNum order E,NE,N,NW,W,SW,S,SE) + rho-band strings:
     % fallback titles for empty sectors only.
     P.OCT_THETAS    = [0, 45, 90, 135, 180, 225, 270, 315];
@@ -682,7 +684,8 @@ function M = computeMap(tc, rate, mRel, sel, pos, psthWin, P)
     gridCnt = reshape(accumarray(linIdx, condCnt(okGrid), [nG * nG, 1], @sum, 0), nG, nG);
     gridFR = nan(nG);  has = gridCnt > 0;
     gridFR(has) = gridSum(has) ./ gridCnt(has);
-    M.gridSm = smoothGrid(gridFR, gridCnt, P.GRID_CTRS, P.SMOOTH_SIGMA, P.RF_EXTRAP_MIN);
+    M.gridSm = smoothGrid(gridFR, gridCnt, P.GRID_CTRS, P.SMOOTH_SIGMA, ...
+        P.RF_NEAR_DEG, P.RF_EXTRAP_MAX_DEG, P.RF_EXTRAP_SIGMA);
 
     condRate = nan(nCond, 1);
     condRate(condCnt > 0) = condSum(condCnt > 0) ./ condCnt(condCnt > 0);
@@ -1021,8 +1024,9 @@ function plotHeatmap(ax, M, titleStr, deg)
 % RF firing-rate heatmap with the fixation point, presented targets, and (when a
 % valid fit is present) the Gaussian ellipse + centre.
     cla(ax, 'reset');  hold(ax, 'on');
-    imagesc(ax, M.gridCtrs, M.gridCtrs, M.gridSm);
-    set(ax, 'YDir', 'normal');
+    % NaN = untested region: transparent over a gray background.
+    imagesc(ax, M.gridCtrs, M.gridCtrs, M.gridSm, 'AlphaData', ~isnan(M.gridSm));
+    set(ax, 'YDir', 'normal', 'Color', [0.85 0.85 0.85]);
     axis(ax, [-20 20 -20 20]);  axis(ax, 'square');
     scatter(ax, 0, 0, 30, [1 0 0], 'filled');
     if ~isempty(M.tgt_xy)
@@ -1213,26 +1217,50 @@ function kern = buildKernel(sigma_ms, bin_ms)
 end
 
 
-function gridSm = smoothGrid(gridFR, gridCnt, GRID_CTRS, SMOOTH_SIGMA, RF_EXTRAP_MIN)
-% Smoothed RF map: natural-neighbour interpolation (nearest outside the hull) once
-% there are enough observations, else NaN-aware normalized Gaussian smoothing with
-% no extrapolation into empty regions.
-    has  = ~isnan(gridFR);
-    nPts = sum(has(:));
-    nObs = sum(gridCnt(:));
+function gridSm = smoothGrid(gridFR, gridCnt, GRID_CTRS, SMOOTH_SIGMA, NEAR_DEG, MAX_DEG, EXT_SIGMA)
+% Smoothed RF map.
+%  - Inside the TESTED region (convex hull of the tested cells plus every cell
+%    within NEAR_DEG of one): natural-neighbour interpolation over every tested
+%    cell (nearest in the fringe).
+%  - Outside it, up to MAX_DEG from the nearest tested cell: a weighted mean of
+%    ALL tested cells, weight = trial count x Gaussian(distance, EXT_SIGMA), so
+%    a 1-trial cell counts less than a well-sampled one and a far cell counts
+%    little -- no single cell paints the untested area.
+%  - Farther than MAX_DEG from every tested cell: NaN (not shown).
+% Then NaN-aware normalized Gaussian smoothing over the cells with a value.
+    has = ~isnan(gridFR);
+    gridSm = nan(size(gridFR));
+    if ~any(has(:));  return;  end
     [gxm, gym] = meshgrid(GRID_CTRS, GRID_CTRS);
-    if nPts >= 3 && nObs >= 2 * RF_EXTRAP_MIN
-        F = scatteredInterpolant(gxm(has), gym(has), double(gridFR(has)), 'natural', 'nearest');
-        gridSm = imgaussfilt(F(gxm, gym), SMOOTH_SIGMA);
-    elseif nPts >= 1
-        dataMap = gridFR;  dataMap(~has) = 0;
-        num = imgaussfilt(dataMap, SMOOTH_SIGMA);
-        den = imgaussfilt(double(has), SMOOTH_SIGMA);
-        gridSm = num ./ max(den, 1e-6);
-        gridSm(den < 0.02) = 0;
-    else
-        gridSm = zeros(size(gridFR));
+    px = gxm(has);  py = gym(has);  pv = double(gridFR(has));  pn = double(gridCnt(has));
+    areal = numel(px) >= 3 && rank([px - mean(px), py - mean(py)]) == 2;
+
+    % Tested region: hull (when the points span an area) + near-a-target fringe.
+    [dAll, idxAll] = bwdist(has);                % 1 deg grid: cell steps = deg
+    region = dAll <= NEAR_DEG;
+    V = double(gridFR(idxAll));                  % nearest tested cell (fringe)
+    if areal
+        k = convhull(px, py);
+        inHull = inpolygon(gxm, gym, px(k), py(k));
+        region = region | inHull;
+        F = scatteredInterpolant(px, py, pv, 'natural', 'none');
+        Vin = F(gxm, gym);
+        V(inHull & ~isnan(Vin)) = Vin(inHull & ~isnan(Vin));
     end
+
+    % Bounded, trial-weighted extrapolation (cells x tested-cells weights).
+    ext = ~region & dAll <= MAX_DEG;
+    if any(ext(:))
+        d2 = (gxm(ext) - px.').^2 + (gym(ext) - py.').^2;
+        w  = pn.' .* exp(-d2 / (2 * EXT_SIGMA^2));
+        V(ext) = (w * pv) ./ sum(w, 2);
+    end
+
+    shown = region | ext;
+    V(~shown) = 0;
+    num = imgaussfilt(V, SMOOTH_SIGMA);
+    den = imgaussfilt(double(shown), SMOOTH_SIGMA);
+    gridSm(shown) = num(shown) ./ den(shown);
 end
 
 
