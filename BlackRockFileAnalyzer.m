@@ -44,7 +44,7 @@ Folder = '2026-12-04';
 % Recording session within the date folder: the t-label in the export names
 % (Blackrock_<date>_<label>_*), e.g. 't1151'. '' = the only session present;
 % a folder with several sessions then errors and lists them.
-Session = 't1151';%t1151
+Session = 't1510';%e.g. t1510
 
 SkipEyeSegment = false; %Skip eye processing
 SkipPhotodiode = false; %Skip photo-diode processing
@@ -346,6 +346,7 @@ end
 
 
 
+%% 
 %% 
 keyboard
 
