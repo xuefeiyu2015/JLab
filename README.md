@@ -72,7 +72,13 @@ JLab/
 2. Open MATLAB and navigate to the JLab folder
 3. Run the loader, then the analyzer:
    - first the loader: `BlackRockFileLoader` to parse the raw data into CSV/txt
-   - then the analyzer: `BlackRockFileAnalyzer` for the psychometric curve
+   - then the analyzer: `BlackRockFileAnalyzer` for the psychometric curve.
+     Set `Folder` to the date and, when that date holds several recording
+     sessions, `Session` to one t-label (e.g. `'t1151'`; `''` = the only
+     session, and lists them when there are several). A labelled session's
+     caches, temp files and summaries go to `export_data/<date>/<tLabel>/` and
+     are keyed `<date>_<tLabel>` in the master summary CSVs, so sessions of one
+     day never overwrite each other.
 
 `BlackRockFileLoader.m` is a thin **driver script**: it sets the run config,
 constructs a `BlackrockLoader`, and loops over date folders calling
@@ -100,8 +106,12 @@ loader = BlackrockLoader('LoadEyeData', true, ...        % override any property
 folder and writes the output files:
 
 ```matlab
-loader.processFolder(DataFolder, OutputPath, 'Blackrock_2026-06-24');
+loader.processFolder(DataFolder, OutputPath, 'Blackrock_2026-06-24_t1151', Key);
 ```
+
+The optional 4th argument scopes every file lookup to one recording session
+(see [Multiple sessions in one date folder](#multiple-sessions-in-one-date-folder));
+omitted, the whole folder is treated as one session, as before.
 
 **2. Step by step (staged pipeline, for debugging).** `processFolder` just runs
 these six methods in order; call them yourself to inspect the loader property
@@ -228,7 +238,7 @@ product is verified present before use:
 | File        | Role                                                        |
 | ----------- | ----------------------------------------------------------- |
 | `HUB-*.nev` | experiment comments + comment timing, and online spike timing (+ per-spike waveforms) |
-| `NSP-*.nev` | comments fallback only (see below)                          |
+| `NSP-*.nev` | comments fallback (see below); online spikes from NSP inputs, e.g. an external spike on analog input 16 |
 | `NSP-*.ns2` | eye data (+ photodiode, by default channels 4-6)            |
 | `Hub-*.ns2` | LFP                                                         |
 | `NSP-*.ns4` | photodiode (fallback/forced dedicated file)                 |
@@ -254,7 +264,7 @@ product is verified present before use:
   file and are still good. Watch for it — an unsynced PTP clock otherwise shows
   up much later as an out-of-bounds index inside `AlignContinuous`. The prefixes (`NSP`/`HUB`/`Hub`), the `.ns2`/`.ns4`
   identifiers, and the `LoadEyeData` / `LoadLFPData` / `LoadPhotodiodeData` /
-  `LoadOnlineSpikeData` / `LoadOnlineSpikeWaveform` / `IncludeUnsorted` flags
+  `LoadOnlineSpikeData` / `LoadOnlineSpikeWaveform` / `IncludeUnsorted` / `ExcludeNoise` flags
   are all constructor-overridable properties. `loadContinuous` additionally takes
   per-call prefix/extension overrides — see
   [Loading a different continuous file](#loading-a-different-continuous-file-ns6-other-prefixes).
@@ -272,23 +282,34 @@ product is verified present before use:
   dedicated `PhotodiodePrefix-*.ns4` file (`NSP-*.ns4` by default) and uses all
   of that file's channels, segmenting it separately. Set
   `PhotodiodeUseSeparateFile` true to skip the shared-file path entirely.
-- **Online spikes** come from `HUB-*.nev` when `LoadOnlineSpikeData` is on:
+- **Online spikes** come from every `SpikePrefix` file (default
+  `{'HUB','NSP'}`) that carries spikes, **merged** in time order, when
+  `LoadOnlineSpikeData` is on. Front-end array spikes land in `HUB-*.nev`; an
+  external spike fed into an NSP analog input lands in `NSP-*.nev` as electrode
+  `128 + k` (analog input 16 = **electrode 144**). The sources must share a clock
+  and must not reuse an electrode ID, else `loadSpikes` errors (restrict
+  `SpikePrefix` to one file then). `SpikeChannels` (default `[]` = all) keeps
+  only the listed electrode IDs, e.g. `SpikeChannels = 144`. `spike_status`
+  reports each source file's spike count and what the filters dropped.
   `loadSpikes` reads each spike's time (s) — converting timestamps with the
   NEV's own clock (`MetaTags.TimeRes`, so the times are self-contained rather
-  than borrowed from the eye file) — plus electrode and unit. By default
-  unit `0` (unsorted) and unit `255` (noise) spikes are **dropped** after load
-  (with their channel/unit/waveform columns), so downstream segmentation only
-  sees sorted units; set `IncludeUnsorted` (default off) true to keep them. The
-  flag is source-agnostic — the same drop applies to a future offline spike
-  source feeding the same pipeline.
+  than borrowed from the eye file) — plus electrode and unit. Two independent
+  flags filter by unit right after load (dropping the matching
+  channel/unit/waveform columns too): `IncludeUnsorted` (default on) keeps
+  unit `0` (unsorted threshold crossings, i.e. multi-unit hash), and
+  `ExcludeNoise` (default on) **drops** unit `255` (crossings Central flagged
+  as noise). Both are source-agnostic — the same filter applies to a future
+  offline spike source feeding the same pipeline.
 - **Spike waveforms** are an **opt-in extra** (`LoadOnlineSpikeWaveform`,
-  default off). They live in the same `HUB-*.nev`, so they only load when
+  default off). They live in the same spike `.nev`, so they only load when
   `LoadOnlineSpikeData` is also on; if waveforms are requested without spikes,
   `loadSession` warns and skips them. Waveforms stay **raw `int16`** in memory
   with a per-spike µV scale factor alongside (`WaveformScale`, mirroring
   openNEV's `'uv'` conversion); the scale is applied per trial slice during
   segmentation, so the exported waveforms are in µV while the largest array in
-  the session never gets a full `double` copy. The naming distinguishes these
+  the session never gets a full `double` copy. The scale is looked up by
+  electrode ID; for an analog input it gives the external signal's voltage,
+  not a neural µV trace. The naming distinguishes these
   _online_ (Central-sorted, recorded live) waveforms from offline-sorted
   waveforms added later.
 
@@ -330,7 +351,9 @@ inspectable after a run.
 ### Output file schema (what the loader exports)
 
 Each date folder is written into its own `export_data/<date>/` subfolder, with
-filenames prefixed `Blackrock_<date>_`. Up to **seven** files are produced; the
+filenames prefixed `Blackrock_<date>_<tLabel>_` — one set per recording session
+(the table below writes the prefix as `Blackrock_<date>_` for short; exports made
+before sessions existed carry no `<tLabel>`). Up to **seven** files are produced; the
 `.mat` files are written only when the matching load flag is on:
 
 | File                                          | When                      | Contents                                         |
@@ -688,14 +711,42 @@ Folder = {'2026-06-17','2026-06-18'};     % several folders, loaded in order
 Folder = {};                              % every YYYY-MM-DD folder under DataTypePath
 ```
 
-For each folder the driver calls `loader.processFolder(...)`, which **loads →
+The driver first prints a **session inventory** for every folder (see below),
+then, for each session, calls `loader.processFolder(...)`, which **loads →
 parses → adds features → exports** in turn, writing the per-session output files
-(`Blackrock_<date>_expmeta_matlab.txt` and `Blackrock_<date>_trials_matlab.csv`)
+(`Blackrock_<date>_<tLabel>_expmeta_matlab.txt`, `..._trials_matlab.csv`, ...)
 into the matching `export_data/<date>/` subfolder.
 
-If one folder fails (e.g. a missing `.nev` file), it is caught and reported, and
-the batch continues with the remaining folders. A **batch summary** listing the
-`ok`/`failed` status of every folder is printed at the end.
+If one session fails (e.g. a missing `.nev` file), it is caught and reported, and
+the batch continues with the remaining sessions. A **batch summary** listing the
+`ok`/`failed` status of every folder/session is printed at the end.
+
+### Multiple sessions in one date folder
+
+A date folder can hold several recordings, each tagged `t<HHMM>` in its file
+names:
+
+```
+Hub1-Porthos_20261204_t1151_d7019_xxx_vis_sac.nev   ← comments (defines the session)
+NSP-Porthos_20261204_t1151_d7019_xxx_vis_sac.nev    ← online spikes (ainp16 = electrode 144)
+NSP-Porthos_20261204_t1151_d7019_xxx_vis_sac.ns2    ← eye + photodiode
+Porthos_20261204_t1151_d7019_xxx_vis_sac.ccf        ← Central config (not loaded)
+Hub1-Porthos_20261204_t1425_d4884_xxx_vis_sac.nev   ← next session ...
+```
+
+`BlackrockLoader.findSessions(DataFolder, loader)` builds the inventory **by
+file name only** (nothing is opened). A session is one comment `.nev`
+(`CommentPrefix_primary`, else `CommentPrefix_legacy`); every other file joins
+the session whose **key** it shares — the name with its extension and every
+leading `Prefix-` removed (so `NSP-Hub1-...` and `Hub1-...` match). Each row
+carries the session's `Label` (`t1151`; the full key if there is no t-token or
+two would collide), its `Key`, and its comment / spike / eye / LFP / photodiode
+/ other files. `printSessionInventory` renders that as the log; whether a file
+actually holds comments or spikes is reported per session during loading.
+
+Setting `loader.SessionKey` (or passing the key as `processFolder`'s 4th
+argument) restricts every file lookup to that session, so each export is built
+from exactly its own files and the multi-file selection dialog never appears.
 
 > Note: a single `.nev` recording may contain several experiment sessions
 > (the task started/stopped multiple times). These are tracked per session

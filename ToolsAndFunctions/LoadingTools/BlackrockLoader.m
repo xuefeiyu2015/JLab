@@ -60,7 +60,17 @@ classdef BlackrockLoader < handle
                                           % line), not the age -- those files are
                                           % NEWER than the HUB ones it falls back
                                           % from.
-        SpikePrefix           = 'HUB'    % HUB-*.nev: online spike timing
+        SpikePrefix           = {'HUB', 'NSP'}  % online spike sources, MERGED: every
+                                         % listed <prefix>-*.nev that carries spikes is
+                                         % read and the spikes combined in time order.
+                                         % HUB = front-end arrays; NSP = e.g. an external
+                                         % spike fed into analog input 16. A char ('HUB')
+                                         % or one-element list loads that file only.
+        SpikeChannels         = []       % electrode IDs to keep ([] = all). Analog
+                                         % input k is electrode 128+k, so ainp16 = 144.
+        SessionKey            = ''       % file-name stem shared by one session's files
+                                         % (see findSessions); '' = the whole folder.
+                                         % Set by processFolder's 4th argument.
         EyePrefix          = 'NSP'    % NSP-*.ns2: eye (+ photodiode) data
         EyeIdentifier      = '*.ns2'  % eye stream extension
         LFPPrefix             = 'Hub'    % Hub-*.ns2: local field potential
@@ -87,9 +97,10 @@ classdef BlackrockLoader < handle
         LoadOnlineSpikeData   = false
         LoadOnlineSpikeWaveform     = false    % opt-in: extract per-spike waveforms (uV);
                                          % requires LoadOnlineSpikeData; exported to its own .mat
-        IncludeUnsorted       = false    % keep unit 0 (unsorted) + unit 255 (noise) spikes;
-                                         % default false drops both before segmentation.
-                                         % Source-agnostic: applies to online or offline spikes
+        IncludeUnsorted       = true    % keep unit 0 (unsorted) spikes before segmentation
+        ExcludeNoise          = true    % drop unit 255 (noise, flagged by Central) spikes
+                                         % before segmentation. Both flags are independent and
+                                         % source-agnostic: apply to online or offline spikes
 
         % --- runtime behaviour ---
         FreeRawAfterParse  = true    % release each raw continuous stream as soon as its
@@ -158,15 +169,20 @@ classdef BlackrockLoader < handle
 
 
 
-        function processFolder(obj, DataFolder, OutputPath, BaseName)
-        % Run the whole pipeline for one date folder:
+        function processFolder(obj, DataFolder, OutputPath, BaseName, SessionKey)
+        % Run the whole pipeline for one date folder (or one session in it):
         %   load -> parseEvents -> parseEye -> parseLFP -> parsePhotodiode
         %        -> parseSpikes -> prepareExport -> export
         % Exceptions propagate so a batch driver's per-folder try/catch can mark
         % just this folder failed and keep going.
         %
+        % SessionKey (optional) restricts every file lookup to that session's
+        % files -- one row's .Key from findSessions. Omitted keeps the current
+        % obj.SessionKey ('' = whole folder, the pre-session behaviour).
+        %
         % Each stage's wall time is printed as it finishes, so a slow folder
         % shows which stage is responsible without needing the profiler.
+            if nargin >= 5; obj.SessionKey = char(SessionKey); end
             stage_names = {'load', 'parseEvents', 'parseEye', 'parseLFP', ...
                            'parsePhotodiode', 'parseSpikes', 'prepareExport', 'export'};
             stage_times = zeros(1, numel(stage_names));
@@ -269,6 +285,10 @@ classdef BlackrockLoader < handle
             S.LoadOnlineSpikeData = obj.LoadOnlineSpikeData;
             S.LoadOnlineSpikeWaveform   = obj.LoadOnlineSpikeWaveform;
             S.IncludeUnsorted           = obj.IncludeUnsorted;
+            S.ExcludeNoise              = obj.ExcludeNoise;
+            S.SpikePrefix               = cellstr(obj.SpikePrefix);
+            S.SpikeChannels             = obj.SpikeChannels;
+            S.SessionKey                = obj.SessionKey;
             S.timeresolution = [];
 
             % Parsed .nev structs shared between loadComments and loadSpikes for
@@ -428,8 +448,8 @@ classdef BlackrockLoader < handle
             % Named for the ROLE they play, not for a prefix: which file each
             % holds is the schema's call, and hardcoding 'nsp_'/'hub_' here made
             % the two read backwards the moment the schema was corrected.
-            nev_all      = dir(fullfile(DataFolder, '*.nev'));
-            primary_nev  = BlackrockLoader.pickByPrefix(nev_all, obj.CommentPrefix_primary); % '' if none
+            nev_all      = obj.listFiles(DataFolder, '*.nev');
+            primary_nev  =BlackrockLoader.pickByPrefix(nev_all, obj.CommentPrefix_primary); % '' if none
             fallback_nev = BlackrockLoader.pickByPrefix(nev_all, obj.CommentPrefix_legacy);  % '' if none
 
             if ~isempty(primary_nev)
@@ -439,7 +459,7 @@ classdef BlackrockLoader < handle
                     % Special case, BR system error, producing few
                     % time-misaligned files. Try to rescue them from a
                     % corrected file provided by BR.
-                    if primary_nev == 'Hub1-Porthos_20260910_t1113_dxxxx_xxx_timedelay.nev'
+                    if strcmp(primary_nev, 'Hub1-Porthos_20260910_t1113_dxxxx_xxx_timedelay.nev')
                         rescue_time_file = 'Porthos_1113_corrected_comment_timestamps.mat';
                         data_temp = load(fullfile(DataFolder, rescue_time_file));
                         corrected_time = data_temp.CorrectedComments.CorrectedNSPTimeSec';
@@ -537,7 +557,7 @@ classdef BlackrockLoader < handle
             % No prefix -> take every match; filterByPrefix cannot express
             % match-any (its '^' regex returns a zero-length match, which reads
             % as "no match" and would drop everything).
-            ns_list = dir(fullfile(DataFolder, ident));
+            ns_list = obj.listFiles(DataFolder, ident);
             if ~isempty(preFix)
                 ns_list = BlackrockLoader.filterByPrefix(ns_list, preFix);
             end
@@ -684,99 +704,112 @@ classdef BlackrockLoader < handle
         end
 
         function R = loadSpikes(obj, DataFolder, nevCache)
-        % Load online spike timing (+ optional waveforms) for one date folder.
-        % Opens the HUB-*.nev itself and converts timestamps to seconds using the
-        % NEV's OWN clock (MetaTags.TimeRes; falls back to 1e9 if absent), so the
-        % result is independent of whether the eye stream was loaded. Drops unsorted
-        % (unit 0) / noise (unit 255) spikes unless IncludeUnsorted is set.
+        % Load online spike timing (+ optional waveforms) for one date folder or
+        % session (obj.SessionKey). Every <SpikePrefix>-*.nev that carries spikes
+        % is read and the sources are MERGED in time order: front-end arrays land
+        % in the HUB file, while an external spike fed into an NSP analog input
+        % (e.g. ainp16 = electrode 144) lands in the NSP file. Each source's
+        % timestamps are converted with its OWN clock (MetaTags.TimeRes; 1e9 if
+        % absent), so the result is independent of whether the eye stream was
+        % loaded; sources must share that clock and must not reuse an electrode
+        % ID, or the merged channel identity would be ambiguous.
+        %
+        % After merging, drops unsorted (unit 0) spikes unless IncludeUnsorted,
+        % noise (unit 255) spikes if ExcludeNoise, and any electrode not in
+        % SpikeChannels (when set).
         % Returns a struct with .online_spike (the generic spike container) and
-        % .spike_status. Throws if no HUB file or no spike timestamps are present.
-        % Pure: opens only the .nev it needs, touches no session state.
+        % .spike_status. Throws if no source file carries spike timestamps.
+        % Pure: opens only the .nev files it needs, touches no session state.
         %
         % nevCache is the same optional already-parsed-NEV map loadComments
-        % takes; both products normally come out of one HUB file, so passing it
-        % means that file is parsed once per folder instead of twice.
+        % takes; comments and spikes often share a file, so passing it means
+        % that file is parsed once per session instead of twice.
             if nargin < 3; nevCache = []; end
             R.online_spike = BlackrockLoader.spikeContainer();
             R.spike_status = '';
 
-            nev_all = dir(fullfile(DataFolder, '*.nev'));
-            hub_nev = BlackrockLoader.pickByPrefix(nev_all, obj.SpikePrefix);   % '' if none
-            if isempty(hub_nev)
-                error('No %s-*.nev file for online spikes.', obj.SpikePrefix);
-            end
-            hub_data = BlackrockLoader.openNevCached(fullfile(DataFolder, hub_nev), nevCache);
-            if ~BlackrockLoader.hasSpikes(hub_data)
-                error('No spike timestamps in %s', hub_nev);
-            end
-
-            % Load and transform spiketime into seconds using the NEV's own
-            % timestamp clock. TimeStamp is uint64; cast to double FIRST,
-            % otherwise the divide stays integer-typed and rounds spike times to
-            % whole seconds.
-            if isfield(hub_data.MetaTags, 'TimeRes') && hub_data.MetaTags.TimeRes > 0
-                timeRes = double(hub_data.MetaTags.TimeRes);
-            else
-                disp('Use empircle time resolution: 10^9')
-                timeRes = 10^9;
-            end
-            spikeTimeTick = hub_data.Data.Spikes.TimeStamp;   % uint64, exact
-            spikeTimeSec  = double(spikeTimeTick)/timeRes;
-            % keep channel identity for per-trial rasterization
-            spikeChannel  = hub_data.Data.Spikes.Electrode;
-            spikeUnit     = hub_data.Data.Spikes.Unit;
-            spikeWaveform = [];   % stays empty unless waveforms are requested
-
-            % Optional per-spike waveforms (opt-in via LoadOnlineSpikeWaveform).
-            % openNEV returns Waveform as [nSamp x nSpikes] int16 with columns
-            % aligned 1:1 to TimeStamp/Electrode/Unit. This is the largest array
-            % in the session, so it stays int16 and the uV scale travels beside
-            % it as a per-spike factor; segmentSpikeWaveforms applies it to the
-            % in-window spikes it actually keeps. Same conversion openNEV's 'uv'
-            % path uses: wf_uV = raw .* DigitalFactor(electrode) / 1000.
-            spikeWaveformScale = [];   % 1 x nSpikes uV-per-digit, [] when no waveforms
-            if obj.LoadOnlineSpikeWaveform && isfield(hub_data.Data.Spikes, 'Waveform') ...
-                    && ~isempty(hub_data.Data.Spikes.Waveform)
-                spikeWaveform = hub_data.Data.Spikes.Waveform;              % [nSamp x nSpikes] int16
-                % Look the factor up per electrode, then index by spike. Building
-                % it as [ElectrodesInfo(elecIdx).DigitalFactor] instead expands a
-                % comma-separated list with one struct element per spike.
-                digiByElectrode = double([hub_data.ElectrodesInfo.DigitalFactor]) / 1000;
-                spikeWaveformScale = digiByElectrode(double(hub_data.Data.Spikes.Electrode));
+            prefixes = cellstr(obj.SpikePrefix);
+            nev_all  = obj.listFiles(DataFolder, '*.nev');
+            files    = cellfun(@(p) BlackrockLoader.pickByPrefix(nev_all, p), ...
+                               prefixes, 'UniformOutput', false);      % '' if none
+            files    = unique(files(~cellfun('isempty', files)), 'stable');
+            if isempty(files)
+                error('No %s-*.nev file for online spikes.', strjoin(prefixes, '/'));
             end
 
-            % Drop unsorted (unit 0) and noise (unit 255) spikes unless opted in.
-            % time/channel/unit are 1 x nSpikes; waveform is nSamp x nSpikes
-            % with columns aligned 1:1 -- filter all together so they stay aligned.
-            if ~obj.IncludeUnsorted
-                keep = ~ismember(double(spikeUnit), [0 255]);
-                nDropped = sum(~keep);
-                spikeTimeSec  = spikeTimeSec(keep);
-                spikeTimeTick = spikeTimeTick(keep);
-                spikeChannel = spikeChannel(keep);
-                spikeUnit    = spikeUnit(keep);
-                if ~isempty(spikeWaveform)
-                    spikeWaveform      = spikeWaveform(:, keep);
-                    spikeWaveformScale = spikeWaveformScale(keep);
+            src = cell(1, numel(files));
+            for k = 1:numel(files)   % one iteration per source file (1-2)
+                nev = BlackrockLoader.openNevCached(fullfile(DataFolder, files{k}), nevCache);
+                if BlackrockLoader.hasSpikes(nev)
+                    src{k} = BlackrockLoader.nevSpikeFields(nev, obj.LoadOnlineSpikeWaveform);
                 end
-                R.spike_status = sprintf('ok (%s; dropped %d unsorted/noise spikes)', hub_nev, nDropped);
+            end
+            hasSrc = ~cellfun('isempty', src);
+            if ~any(hasSrc)
+                error('No spike timestamps in %s', strjoin(files, ', '));
+            end
+            P = BlackrockLoader.mergeSpikeSources(src(hasSrc), files(hasSrc));
+
+            % Unit/channel filter: one mask over the 1 x nSpikes fields and the
+            % nSamp x nSpikes waveform, so their columns stay aligned.
+            dropUnits = [];
+            if ~obj.IncludeUnsorted; dropUnits(end+1) = 0;   end
+            if obj.ExcludeNoise;     dropUnits(end+1) = 255; end
+            keep = ~ismember(double(P.Unit), dropUnits);
+            if ~isempty(obj.SpikeChannels)
+                keep = keep & ismember(double(P.Channel), obj.SpikeChannels);
+            end
+            P.Tick    = P.Tick(keep);
+            P.Channel = P.Channel(keep);
+            P.Unit    = P.Unit(keep);
+            if ~isempty(P.Waveform)
+                P.Waveform = P.Waveform(:, keep);
+                P.Scale    = P.Scale(keep);
+            end
+
+            % "file: n spikes" per source, then what the filter removed.
+            srcDesc = strjoin(cellfun(@(f, n) sprintf('%s: %d', f, n), ...
+                files(hasSrc), num2cell(P.nPerSource), 'UniformOutput', false), '; ');
+            filt = {};
+            if ~isempty(dropUnits)
+                filt{end+1} = sprintf('unit(s) %s', mat2str(dropUnits));
+            end
+            if ~isempty(obj.SpikeChannels)
+                filt{end+1} = sprintf('channels not in %s', mat2str(obj.SpikeChannels));
+            end
+            if isempty(filt)
+                R.spike_status = sprintf('ok (%s; kept %d)', srcDesc, sum(keep));
             else
-                R.spike_status = sprintf('ok (%s)', hub_nev);
+                R.spike_status = sprintf('ok (%s; kept %d, dropped %d: %s)', srcDesc, ...
+                    sum(keep), sum(~keep), strjoin(filt, ', '));
             end
 
             % Pack into the generic, source-agnostic container that
-            % parseSpikes/segmentSpikes then rasterize per trial.
-            R.online_spike.TimeSec  = spikeTimeSec;
-            R.online_spike.TimeTick = spikeTimeTick;
-            R.online_spike.TimeRes  = timeRes;
-            R.online_spike.Channel  = spikeChannel;
-            R.online_spike.Unit     = spikeUnit;
-            R.online_spike.Waveform = spikeWaveform;
-            if ~isempty(spikeWaveform)
-                R.online_spike.WaveformScale = spikeWaveformScale;
+            % parseSpikes/segmentSpikes then rasterize per trial. TimeTick is
+            % uint64; cast to double FIRST, otherwise the divide stays
+            % integer-typed and rounds spike times to whole seconds.
+            R.online_spike.TimeSec  = double(P.Tick) / P.TimeRes;
+            R.online_spike.TimeTick = P.Tick;
+            R.online_spike.TimeRes  = P.TimeRes;
+            R.online_spike.Channel  = P.Channel;
+            R.online_spike.Unit     = P.Unit;
+            R.online_spike.Waveform = P.Waveform;
+            if ~isempty(P.Waveform)
+                R.online_spike.WaveformScale = P.Scale;
                 R.online_spike.WaveformUnit  = 'microVolts';
             end
             R.online_spike.source = 'online';
+        end
+
+        function d = listFiles(obj, DataFolder, pattern)
+        % dir(DataFolder/pattern), restricted to the current session's files
+        % when obj.SessionKey is set. The ONE place loaders list raw files, so
+        % every product of a session resolves against the same key.
+            d = dir(fullfile(DataFolder, pattern));
+            d = d(~[d.isdir]);
+            if ~isempty(obj.SessionKey) && ~isempty(d)
+                d = d(strcmp(BlackrockLoader.sessionKeyOf({d.name}), obj.SessionKey));
+            end
         end
 
 
@@ -1659,6 +1692,180 @@ classdef BlackrockLoader < handle
             end
             if isempty(folders)
                 error('No date folders to process under: %s', DataTypePath);
+            end
+        end
+
+        function key = sessionKeyOf(names)
+        % Session key of each raw file name: the extension and every leading
+        % role prefix ('Hub1-', 'NSP-', or stacked 'NSP-Hub1-') removed, e.g.
+        %   'NSP-Porthos_20261204_t1151_d7019_xxx_vis_sac.ns2'
+        %     -> 'Porthos_20261204_t1151_d7019_xxx_vis_sac'
+        % A prefix is letters(+digits) then '-', so a key never loses a part
+        % that merely contains a dash. Accepts char or cellstr; returns the same.
+            [~, stem] = fileparts(cellstr(names));
+            key = regexprep(stem, '^([A-Za-z]+\d*-)+', '');
+            if ischar(names); key = key{1}; end
+        end
+
+        function T = findSessions(DataFolder, cfg)
+        % Inventory the recording sessions in one date folder, by file NAME only
+        % (nothing is opened, so this is cheap even for multi-GB files).
+        %
+        % A session is one comment .nev: a <cfg.CommentPrefix_primary>-*.nev, or a
+        % <cfg.CommentPrefix_legacy>-*.nev whose key has no primary file. Every
+        % other file is assigned to the session whose key (sessionKeyOf) it shares.
+        % cfg is anything carrying the loader's prefix/identifier properties --
+        % normally the BlackrockLoader itself.
+        %
+        % Returns a table, one row per session sorted by key, with columns
+        %   Label          - 't1151' from '..._t1151_...'; the full key when there is
+        %                    no t-token or two sessions would share one
+        %   Key            - pass to processFolder to scope loading to this session
+        %   CommentNev, SpikeNevs, EyeFile, LFPFile, PhotodiodeFile
+        %                  - file names ('' / {} when absent). Presence only: whether
+        %                    a file actually holds comments/spikes is checked at load.
+        %   Other          - the session's remaining files (.ccf, ...)
+            d = dir(DataFolder);
+            names = {d(~[d.isdir]).name};
+            names = names(~startsWith(names, '.'));
+            keys  = BlackrockLoader.sessionKeyOf(names);
+            isNev = endsWith(names, '.nev', 'IgnoreCase', true);
+
+            hasPrefix = @(p) ~cellfun('isempty', regexpi(names, ['^' p], 'once'));
+            primary = isNev & hasPrefix(cfg.CommentPrefix_primary);
+            legacy  = isNev & hasPrefix(cfg.CommentPrefix_legacy) & ~ismember(keys, keys(primary));
+            sessKeys = unique(keys(primary | legacy));     % sorted -> chronological t-labels
+            nS = numel(sessKeys);
+
+            % Label: the t-token, unless missing or shared by two sessions.
+            tok   = regexp(sessKeys, '_(t\d+)_', 'tokens', 'once');
+            Label = sessKeys;
+            hasT  = ~cellfun('isempty', tok);
+            Label(hasT) = cellfun(@(c) c{1}, tok(hasT), 'UniformOutput', false);
+            [~, ~, g] = unique(Label);
+            dup = ismember(g, find(accumarray(g(:), 1) > 1));
+            Label(dup) = sessKeys(dup);
+
+            % Role of each file, by the same prefix/extension rules the loaders use.
+            extMatch = @(ident) endsWith(names, regexprep(ident, '^\*', ''), 'IgnoreCase', true);
+            spikeRole = isNev & any(cell2mat(cellfun(hasPrefix, cellstr(cfg.SpikePrefix)', ...
+                                     'UniformOutput', false)), 1);
+            eyeRole   = extMatch(cfg.EyeIdentifier) & hasPrefix(cfg.EyePrefix);
+            lfpRole   = extMatch(cfg.LFPIdentifier) & hasPrefix(cfg.LFPPrefix);
+            pdRole    = extMatch(cfg.PhotodiodeIdentifier) & hasPrefix(cfg.PhotodiodePrefix);
+            commRole  = primary | legacy;
+
+            [~, sIdx] = ismember(keys, sessKeys);          % 0 = belongs to no session
+            pick  = @(role, s) names(role & sIdx == s);
+            first = @(c) [c{1:min(1, numel(c))}];          % first name, or '' if none
+            CommentNev = cell(nS, 1); SpikeNevs = cell(nS, 1); EyeFile = cell(nS, 1);
+            LFPFile = cell(nS, 1); PhotodiodeFile = cell(nS, 1); Other = cell(nS, 1);
+            for s = 1:nS   % one iteration per session (a handful per folder)
+                CommentNev{s}     = first([pick(primary, s), pick(legacy, s)]);
+                SpikeNevs{s}      = pick(spikeRole, s);
+                EyeFile{s}        = first(pick(eyeRole, s));
+                LFPFile{s}        = first(pick(lfpRole, s));
+                PhotodiodeFile{s} = first(pick(pdRole, s));
+                Other{s}          = pick(~(commRole | spikeRole | eyeRole | lfpRole | pdRole), s);
+            end
+            T = table(Label(:), sessKeys(:), CommentNev, SpikeNevs, EyeFile, LFPFile, ...
+                PhotodiodeFile, Other, 'VariableNames', {'Label', 'Key', 'CommentNev', ...
+                'SpikeNevs', 'EyeFile', 'LFPFile', 'PhotodiodeFile', 'Other'});
+        end
+
+        function printSessionInventory(T, DataFolder)
+        % Render findSessions' table as the per-folder session log.
+            fprintf('\n=== %d session(s) in %s ===\n', height(T), DataFolder);
+            show = @(f) BlackrockLoader.orMissing(f);
+            for s = 1:height(T)   % display only
+                fprintf('  [%d] %s   (%s)\n', s, T.Label{s}, T.Key{s});
+                fprintf('      comments  : %s\n', show(T.CommentNev{s}));
+                fprintf('      spikes    : %s\n', show(strjoin(T.SpikeNevs{s}, ', ')));
+                fprintf('      eye       : %s\n', show(T.EyeFile{s}));
+                fprintf('      LFP       : %s\n', show(T.LFPFile{s}));
+                pd = T.PhotodiodeFile{s};
+                if isempty(pd); pd = 'eye file (default channels), no separate file'; end
+                fprintf('      photodiode: %s\n', pd);
+                if ~isempty(T.Other{s})
+                    fprintf('      other     : %s\n', strjoin(T.Other{s}, ', '));
+                end
+            end
+            fprintf('==========================================\n');
+        end
+
+        function s = orMissing(s)
+            if isempty(s); s = '-- none --'; end
+        end
+
+        function F = nevSpikeFields(nev, wantWaveform)
+        % Pull one openNEV struct's spikes into plain 1 x nSpikes arrays:
+        % .Tick (uint64), .Channel, .Unit, .TimeRes, and -- when wantWaveform and
+        % the file has them -- .Waveform ([nSamp x nSpikes] int16) with .Scale
+        % (1 x nSpikes uV per digit). Pure.
+            if isfield(nev.MetaTags, 'TimeRes') && nev.MetaTags.TimeRes > 0
+                F.TimeRes = double(nev.MetaTags.TimeRes);
+            else
+                disp('Use empirical time resolution: 10^9')
+                F.TimeRes = 10^9;
+            end
+            F.Tick    = reshape(nev.Data.Spikes.TimeStamp, 1, []);   % uint64, exact
+            F.Channel = reshape(nev.Data.Spikes.Electrode, 1, []);
+            F.Unit    = reshape(nev.Data.Spikes.Unit, 1, []);
+            F.Waveform = [];
+            F.Scale    = [];
+            if wantWaveform && isfield(nev.Data.Spikes, 'Waveform') ...
+                    && ~isempty(nev.Data.Spikes.Waveform)
+                F.Waveform = nev.Data.Spikes.Waveform;
+                % Same conversion openNEV's 'uv' path uses: raw .* DigitalFactor/1000.
+                % Look the factor up BY ElectrodeID: ElectrodesInfo is indexed by
+                % electrode with empty entries for unused IDs (an NSP file with
+                % only analog inputs has 1..128 empty), so concatenating it and
+                % indexing by position would shift or run out of bounds.
+                EI  = nev.ElectrodesInfo;
+                ids = {EI.ElectrodeID};
+                df  = {EI.DigitalFactor};
+                ok  = ~cellfun('isempty', ids) & ~cellfun('isempty', df);
+                lut = nan(1, max([cell2mat(ids(ok)), double(F.Channel)]));
+                lut(double(cell2mat(ids(ok)))) = double(cell2mat(df(ok))) / 1000;
+                F.Scale = lut(double(F.Channel));
+            end
+        end
+
+        function P = mergeSpikeSources(src, files)
+        % Concatenate nevSpikeFields structs from several files and sort the
+        % result by tick. Throws when the sources run on different clocks, reuse
+        % an electrode ID (the merged channel would be ambiguous), or disagree on
+        % waveform length. .nPerSource keeps each source's spike count. Pure.
+            S = [src{:}];
+            if numel(unique([S.TimeRes])) > 1
+                error('Spike sources use different clocks (TimeRes %s): %s', ...
+                    mat2str([S.TimeRes]), strjoin(files, ', '));
+            end
+            chans = cellfun(@(c) unique(double(c)), {S.Channel}, 'UniformOutput', false);
+            allCh = [chans{:}];
+            if numel(allCh) ~= numel(unique(allCh))
+                [u, ~, j] = unique(allCh);
+                error(['Spike sources share electrode ID(s) %s: %s. Restrict ' ...
+                       'SpikePrefix to one source.'], ...
+                    mat2str(u(accumarray(j(:), 1) > 1)), strjoin(files, ', '));
+            end
+            P.TimeRes    = S(1).TimeRes;
+            P.nPerSource = arrayfun(@(s) numel(s.Tick), S);
+            [P.Tick, ord] = sort([S.Tick]);
+            Ch = [S.Channel];  P.Channel = Ch(ord);
+            Un = [S.Unit];     P.Unit    = Un(ord);
+            P.Waveform = [];
+            P.Scale    = [];
+            hasWf = ~cellfun('isempty', {S.Waveform});
+            if all(hasWf)
+                if numel(unique(cellfun(@(w) size(w, 1), {S.Waveform}))) > 1
+                    error('Spike sources have different waveform lengths: %s', ...
+                        strjoin(files, ', '));
+                end
+                Wf = [S.Waveform]; P.Waveform = Wf(:, ord);
+                Sc = [S.Scale];    P.Scale    = Sc(ord);
+            elseif any(hasWf)
+                warning('Waveforms missing from some spike sources; waveforms skipped.');
             end
         end
 

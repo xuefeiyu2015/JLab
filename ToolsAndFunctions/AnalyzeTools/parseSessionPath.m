@@ -10,12 +10,20 @@ function [monkey, dateStr, dataRoot] = parseSessionPath(savePath)
 % Shared by ExportQCSummary, writeBehaviorSummary and writeSpikeSummary so the
 % per-session temp files and the master CSV all key on the same Monkey/Date.
 %
+% A date folder holding several recording sessions gives each its own save
+% folder, .../<date>/<tLabel> (e.g. .../2026-12-04/t1151). Then dateStr is
+% '<date>_<tLabel>', so every summary keyed on Date stays unique per session
+% instead of one session's upsert replacing another's.
+%
 % Xuefei Yu Jul 2026
 
     sp = char(savePath);
     if endsWith(sp, filesep);  sp = sp(1:end-1);  end
     parts   = strsplit(sp, filesep);
     dateStr = parts{end};
+    if numel(parts) > 1 && ~isempty(regexp(dateStr, '^t\d+$', 'once'))
+        dateStr = [parts{end-1} '_' dateStr];
+    end
     idx     = find(startsWith(parts, 'Monkey '), 1, 'last');
     if isempty(idx)
         monkey   = '';

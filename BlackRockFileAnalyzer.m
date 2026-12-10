@@ -40,10 +40,19 @@ Location = 'in_lab';       % editable constant
 DataType = 'export_data';     % editable constant
 
 %Folder = '2026-07-17';
-Folder = '2026-09-22';
+Folder = '2026-12-04';
+% Recording session within the date folder: the t-label in the export names
+% (Blackrock_<date>_<label>_*), e.g. 't1151'. '' = the only session present;
+% a folder with several sessions then errors and lists them.
+Session = 't1510';%e.g. t1510
 
 SkipEyeSegment = false; %Skip eye processing
 SkipPhotodiode = false; %Skip photo-diode processing
+% true = no quality-check figures at all (behavior, eye, photodiode, spike
+% navigator, saccade/RT incl. the error check): preprocessing still runs (or
+% loads its cache) and the run goes straight to the task router. Overrides
+% each block's .Plot below; the protocol plots stay under plotFlag.
+SkipQualityVisualization = true;
 
 %% -------------------------------------------------------------------------
 %% 3. PREPROCESSING CONFIGURATION -- one struct per block
@@ -55,7 +64,7 @@ SkipPhotodiode = false; %Skip photo-diode processing
 % NOTE: a cell value needs DOUBLE braces inside struct(), e.g.
 % 'TaskCal', {{'fixation'}} -- a single brace builds a struct ARRAY.
 %
-% .ReCompute = false loads that product from <main_path>/AnalysisCache instead of
+% .ReCompute = false loads that product from <save_path>/AnalysisCache instead of
 % recomputing it (the plots still redraw from the cached data), and -- the point
 % of the cascade -- also stops the exported file behind it being read at all.
 % .KeepFullFile = true forces the export to be read regardless and returns it in
@@ -123,6 +132,13 @@ cfg.Screen = struct( ...        % were hardcoded inside ScreenSession
     'RemoveTaskLessThanTrials', 3, ...   % drop tasks with fewer successful trials
     'RemoveAvgFRLessThan',      1);      % Hz; drop units firing slower than this
 
+if SkipQualityVisualization     % one switch for every QC figure (see top)
+    for blk = {'Behavior', 'Eye', 'Photodiode', 'Spike', 'RT'}
+        cfg.(blk{1}).Plot = false;
+    end
+    cfg.RT.ErrorCheck = false;
+end
+
 % The task router is analysis, not preprocessing, so its flags stay standalone.
 TaskRouter  = true;   % turn on the task router for individual task based analysis
 plotFlag    = 1;      % turn the per-protocol plots on
@@ -135,6 +151,19 @@ ReComputeRF = false;  % RFPlot's per-task cache
 main_path = fullfile(Basic_Path, sprintf('Monkey %s', Monkey), Location, DataType, Folder);
 all_files = dir(main_path);
 all_files = {all_files(~[all_files.isdir]).name};
+
+% Keep only the selected session's exports, so the lookups below resolve
+% exactly one file each. Caches, temp files and summaries for a labelled session
+% go to <date>/<label>/ (save_path); parseSessionPath then keys the summaries
+% on '<date>_<label>', so sessions of one day never overwrite each other.
+% Unlabelled (pre-session) exports keep using the date folder itself.
+[all_files, Session] = selectExportSession(all_files, Session, main_path);
+if isempty(Session)
+    save_path = main_path;
+else
+    save_path = fullfile(main_path, Session);
+end
+fprintf('Analyzing %s  session: %s\n', Folder, Session);
 
 %Search for comments file
 comments_path = findExportFile(all_files, main_path, 'trials_matlab');
@@ -193,11 +222,11 @@ comments_data = readtable(comments_path, comments_opts);
 % Each stage below announces itself: the banner (position in the cascade) comes
 % from here, the indented status line under it from the block itself, since only
 % the block knows whether its exported file ended up being read.
-reportPreprocessHeader(main_path);
+reportPreprocessHeader(save_path);
 NPrepSteps = 5;
 
 reportPreprocessStage(1, NPrepSteps, 'Behavior');
-BehaviorSummary = PrepareBehavior(comments_data, cfg.Behavior, main_path);
+BehaviorSummary = PrepareBehavior(comments_data, cfg.Behavior, save_path);
 
 % Eye calibration and RT are one dependency chain, so they sit together: RT is
 % the only consumer of calibrated traces, and EyeCalibration has to touch the
@@ -206,25 +235,25 @@ BehaviorSummary = PrepareBehavior(comments_data, cfg.Behavior, main_path);
 % otherwise. Running RT here rather than at the end also means the calibrated
 % copy is finished with before the photodiode and waveform loads below, instead
 % of staying resident across them.
-rtWillCompute = needFullFile(cfg.RT, main_path, 'RT', {'.mat', '.csv'});
+rtWillCompute = needFullFile(cfg.RT, save_path, 'RT', {'.mat', '.csv'});
 reportPreprocessStage(2, NPrepSteps, 'Eye calibration');
 if ~SkipEyeSegment
     [caled_eyes, eye_data] = PrepareEyes(eye_path, comments_data, cfg.Eye, ...
-                                     main_path, rtWillCompute);
+                                     save_path, rtWillCompute);
 
 %Add RT to saccade tasks.
 reportPreprocessStage(3, NPrepSteps, 'RT');
-RT = PrepareRT(caled_eyes, comments_data, cfg.RT, main_path);
+RT = PrepareRT(caled_eyes, comments_data, cfg.RT, save_path);
 end
 
 if ~SkipPhotodiode
     reportPreprocessStage(4, NPrepSteps, 'Photodiode');
     [PDTiming, photodiode_data] = PreparePhotodiode(photodiode_path, comments_data, ...
-                                                cfg.Photodiode, main_path);
+                                                cfg.Photodiode, save_path);
 end
 reportPreprocessStage(5, NPrepSteps, 'Spikes');
 [SpikeSummary, spike_data, spikewaveform_data] = PrepareSpikes(spike_path, ...
-                              waveform_path, comments_data, cfg.Spike, main_path);
+                              waveform_path, comments_data, cfg.Spike, save_path);
 
 %Screen the tasks and spikes according to the behavior and spike check.
 [excludeTasks, excludeSpikes] = ScreenSession(BehaviorSummary, SpikeSummary, cfg.Screen);
@@ -262,6 +291,12 @@ data_extra =[]; %returned data from another task
 %so it does not collide with the preprocessing config struct above.
 protocol_cfg = [];
 
+% Visual and memory saccade trials are run interleaved and share the visual
+% response, so RFPlot analyzes them together in ONE call (whichever of the two
+% comes first in tasklist triggers it; the other is then skipped).
+saccTasks = {'visual_saccades_experiment', 'memory_saccades_experiment'};
+saccDone  = false;
+
 %Now loop over tasks to rount data into their task-related protocols
 for i = 1:length(tasklist)
     task = tasklist(i);
@@ -270,11 +305,14 @@ for i = 1:length(tasklist)
     % protocol receives data already scoped to its task.
     data_task = SetupDataForTask(data_ana, task);
     switch task
-        case 'visual_saccades_experiment'
-            vse_result = RFPlot(data_task,data_extra,plotFlag,main_path,ReComputeRF);
-        case 'memory_saccades_experiment'
-           % mse_result = FunctionSubtypeIdentify(data_task,protocol_cfg,plotFlag);
-            mse_result = RFPlot(data_task,protocol_cfg,plotFlag,main_path,ReComputeRF);
+        case saccTasks
+            if ~saccDone
+                data_sacc = SetupDataForTask(data_ana, intersect(saccTasks, cellstr(tasklist)));
+                sacc_result = RFPlot(data_sacc,protocol_cfg,plotFlag,save_path,ReComputeRF);
+                saccDone = true;
+            else
+                fprintf('Analyzed together with the other saccade task above.\n');
+            end
         case 'time_delay_experiment'
             tde_result = TimeDiscriminationBehavior(data_task,protocol_cfg,plotFlag);
             tde_ecc_result = TimeDiscriminationEccentricity(data_task,protocol_cfg,plotFlag);
@@ -308,6 +346,7 @@ end
 
 
 
+%% 
 %% 
 keyboard
 

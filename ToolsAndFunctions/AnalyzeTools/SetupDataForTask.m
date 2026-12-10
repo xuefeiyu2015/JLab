@@ -16,7 +16,10 @@ function data_task = SetupDataForTask(data, task)
 %                      .info.Session/.Trial_number per trial,
 %                      .timeseq.alignedrawtime per trial.
 %          Empty fields ([] / missing product) pass through untouched.
-%   task - task-name string (an exact value from comments.Task).
+%   task - task-name string (an exact value from comments.Task), or a list of
+%          them (cellstr / string array) to scope to several tasks at once --
+%          e.g. interleaved visual + memory saccade trials that one protocol
+%          analyzes together. Trials keep their recording order either way.
 %
 % Returns data_task with the same fields, restricted to `task`. comments, RT and
 % eyes are masked positionally (they are 1:1 with comments, in order). When a
@@ -33,7 +36,7 @@ function data_task = SetupDataForTask(data, task)
     nTrials = height(data.comments);
 
     % ── Per-trial products masked positionally (all 1:1 with comments) ────────
-    mask   = strcmp(string(data.comments.Task), task);
+    mask   = ismember(string(data.comments.Task), string(task));
     cdTask = data.comments(mask, :);
     %[rtTask,  rtAligned]  = maskTrialTable(data.RT, mask, nTrials);
     [eyeTask, eyeAligned] = maskEyeTrials(data.eyes, mask, nTrials);
