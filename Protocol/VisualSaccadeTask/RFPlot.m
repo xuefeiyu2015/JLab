@@ -22,7 +22,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 %                          (delay window, default 200..800 ms from target on);
 %                          memory saccade trials at the location with the
 %                          strongest memory activity (memory window, default
-%                          800..1500 ms from target on).
+%                          200..800 ms from target on).
 %   6. Delay RF map      - visual saccade trials, target-aligned, delay window.
 %   7. Memory RF map     - memory saccade trials, target-aligned, memory window.
 % Target-aligned PSTHs shade the memory target-on period (0 .. requested
@@ -78,7 +78,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     VIS_RF_WIN_MS   = [50, 200];      % visual RF window, from target onset
     SAC_RF_WIN_MS   = [-50, 50];      % saccade RF window, from saccade onset
     DELAY_WIN_MS    = [200, 800];     % visual saccade delay activity, from target onset
-    MEMORY_WIN_MS   = [800, 1500];    % memory saccade memory activity, from target onset
+    MEMORY_WIN_MS   = [200, 800];     % memory saccade memory activity, from target onset
     VIS_PSTH_WIN_MS = [-200, 600];    % PSTH span aligned on target onset
     SAC_PSTH_WIN_MS = [-400, 200];    % PSTH span aligned on saccade onset
     VS_CLR       = [0.20 0.50 0.90];  % visual saccade
