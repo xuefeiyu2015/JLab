@@ -56,9 +56,14 @@ savepath
 JLab/
 ├── BlackRockFileLoader.m         # driver: sets config, runs the batch loop, exports CSV/txt
 ├── BlackRockFileAnalyzer.m      # reads trials CSV, fits/plots the psychometric curve
+├── JLabHub.m                   # GUI: load a session once, run any registered protocol on it
 ├── CageTrainingDataLoading.m    # concatenates cage-trainer .json trials into one CSV
 ├── CageTrainingDataAnalyzer.m   # reads that CSV, plots the psychometric curve
+├── Protocol/
+│   ├── ProtocolRegistry.m           # the list of protocols JLabHub offers
+│   └── <TaskName>/                  # one folder of analysis protocols per task
 └── ToolsAndFunctions/
+    ├── HubTools/                    # load / list / run functions behind JLabHub
     ├── LoadingTools/
     │   └── BlackrockLoader.m         # class: schema-checked load + comment parsing
     ├── AnalyzeTools/
@@ -751,6 +756,44 @@ from exactly its own files and the multi-file selection dialog never appears.
 > Note: a single `.nev` recording may contain several experiment sessions
 > (the task started/stopped multiple times). These are tracked per session
 > within each file via the `Session` column, independent of the batch-folder loop.
+
+### Exploring a session with the GUI (`JLabHub`)
+
+`JLabHub` is an alternative to `BlackRockFileAnalyzer.m`, not a replacement: the
+script does not use the hub and keeps working on its own. Export the session
+with the loader first, then type `JLabHub`:
+
+1. Pick monkey, location, date and session, then **Load**. Existing caches are
+   reused, and the session stays in memory.
+2. Tick the tasks to use. The protocol list shows what can run on them.
+3. Choose a protocol and optionally a trial range, then **Go**. The range counts
+   trials over the whole recording, across tasks (not `Trial_number`).
+
+- **Save output** is off by default, so protocols only display. Tick it to let a
+  protocol write its caches and summaries. It needs the full trial range, because
+  saved files do not record which trials were used. RFPlot updates its cache with
+  figures on, and the master summary CSV only with **Show figures** off.
+- **Spike QC** opens the spike navigator; closing it applies its unit exclusions.
+- `hub = JLabHub` gives access to `hub.Session` and `hub.Result`.
+
+**Starting it from the Apps tab:** run `installHubApp` (in
+`ToolsAndFunctions/HubTools/`) once per computer. It installs a small launcher
+that opens the hub from this folder, so code changes need no reinstall. Run it
+again only if you move the JLab folder.
+
+**Adding a protocol:** put the function in `Protocol/<TaskName>/` (or
+`Protocol/MultiTask/` if it uses several tasks) and add one line to
+`Protocol/ProtocolRegistry.m`:
+
+```matlab
+entry('My analysis', 'session', {'time_delay_experiment'}, 'all', 'MyAnalysis', ...
+    @(d, o) MyAnalysis(d, o.cfg, o.plot))
+```
+
+For several tasks, list them all: `'any'` runs on whichever are ticked, `'all'`
+requires every one. The function receives all their trials in one `data` struct
+(`data.comments.Task` tells them apart). To run it from the script as well, add a
+`case` to the `switch` in `BlackRockFileAnalyzer.m`.
 
 ### Cage trainer data
 
