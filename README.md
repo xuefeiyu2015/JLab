@@ -774,7 +774,11 @@ with the loader first, then type `JLabHub`:
   saved files do not record which trials were used. RFPlot updates its cache with
   figures on, and the master summary CSV only with **Show figures** off.
 - **Spike QC** opens the spike navigator; closing it applies its unit exclusions.
+- **Kept** counts the trials of tasks that passed the screening (0 = the task was
+  screened out and cannot be ticked).
 - `hub = JLabHub` gives access to `hub.Session` and `hub.Result`.
+- Layout and colors are in `ToolsAndFunctions/HubTools/hubPage.html` (colors are
+  the variables at the top); everything the hub does is in `JLabHub.m`.
 
 **Starting it from the Apps tab:** run `installHubApp` (in
 `ToolsAndFunctions/HubTools/`) once per computer. It installs a small launcher

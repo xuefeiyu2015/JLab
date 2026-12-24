@@ -7,8 +7,12 @@ classdef JLabHub < handle
 %                    hub.Result the last protocol's output
 %
 % Protocols come from Protocol/ProtocolRegistry.m (one line per protocol). This
-% class only holds widgets and state; loading and running live in
+% class only holds the window's state; loading and running live in
 % loadAnalysisSession and runProtocol, which also work without the hub.
+%
+% The window is one HTML page (ToolsAndFunctions/HubTools/hubPage.html), which
+% holds the layout and the colors. pushView sends it the state; each user action
+% comes back as a named event, handled in onEvent.
 % BlackRockFileAnalyzer.m is independent of all of this.
 %
 % Xuefei Yu Dec 2026
@@ -20,7 +24,8 @@ classdef JLabHub < handle
     end
 
     properties (Access = private)
-        W = struct()                    % widgets
+        Page                            % uihtml component showing hubPage.html
+        View = struct()                 % what the page shows (initialView)
         Protocols = struct([])          % entries behind the protocol dropdown
         Figures = gobjects(0)           % figures opened by protocols / QC
         Busy = false
@@ -30,13 +35,6 @@ classdef JLabHub < handle
         DEFAULT_PATH = '/Users/xuefeiyu/Documents/XuefeiFile/WorkRelated/Data'
         EXPORT_DIR   = 'export_data'
         NO_SESSION   = '(unlabelled)'   % export made before session labels
-        THEME = struct( ...             % every color of the window
-            'text',     '#2E1650', 'buttonText', '#FFFFFF', 'field', '#FFFFFF', ...
-            'window',   '#F3EEFB', ...  % also the table's second stripe
-            'session',  '#D9CCF5', 'summary', '#EBD3F3', ...    % panels
-            'analysis', '#CFD2F7', 'log',     '#E6E0F0', ...
-            'load',     '#5B21B6', 'go',      '#A21CAF', ...    % buttons
-            'tool',     '#7C5CC4', 'select',  '#4F56B8', 'close', '#6B6280')
     end
 
     methods
@@ -47,12 +45,71 @@ classdef JLabHub < handle
             addpath(genpath(fullfile(root, 'ToolsAndFunctions')));
             addpath(genpath(fullfile(root, 'Protocol')));
 
-            app.buildWindow();
-            app.W.base.Value = getpref('JLabHub', 'BasePath', app.DEFAULT_PATH);
+            app.View = initialView();
+            app.View.basePath = getpref('JLabHub', 'BasePath', app.DEFAULT_PATH);
             app.listMonkeys();
             app.refreshAnalysis();
+            app.buildWindow();
             app.addLog('Choose a session and press Load.');
             if nargout == 0;  clear app;  end    % the window keeps the object alive
+        end
+    end
+
+    % =====================================================================
+    % Window: state out, user actions in
+    % =====================================================================
+    methods (Access = private)
+        function buildWindow(app)
+            screen = get(groot, 'ScreenSize');
+            app.Fig = uifigure('Name', 'JLab Hub', 'Position', [80 80 660 min(880, screen(4) - 180)]);
+            theme(app.Fig, 'light');            % dark mode would mix with the page's colors
+            g = uigridlayout(app.Fig, [1 1], 'Padding', 0);
+            app.Page = uihtml(g, 'HTMLSource', which('hubPage.html'), ...
+                'HTMLEventReceivedFcn', @(~, e) app.onEvent(e.HTMLEventName, e.HTMLEventData));
+        end
+
+        function pushView(app)
+            % Send the whole state; the page redraws from it.
+            if isempty(app.Page) || ~isgraphics(app.Page);  return;  end
+            idle   = ~app.Busy;
+            loaded = idle && ~isempty(app.Session);
+            ready  = loaded && ~isempty(app.Protocols);
+            if ~isempty(app.Session) && ~app.isFullRange();  app.View.save = false;  end
+
+            v = app.View;
+            v.on = struct('idle', idle, 'canLoad', idle && ~isempty(v.session.Value), ...
+                'loaded', loaded, 'hasSpikes', loaded && ~isempty(app.Session.SpikeAll), ...
+                'ready', ready, 'canSave', ready && app.isFullRange());
+            v.tasks = num2cell(table2struct(v.tasks));  % cell: one task still arrives as a list
+            v.stamp = tic;                      % an unchanged Data would not redraw the page
+            app.Page.Data = v;
+        end
+
+        function onEvent(app, name, value)
+            % Switchyard of the window: one case per control id in hubPage.html.
+            if app.Busy;  return;  end          % clicked before the page was locked
+            switch name
+                case 'basePath';      app.onBasePath(value);
+                case 'browse';        app.onBrowse();
+                case 'monkey';        app.View.monkey.Value   = value;  app.listLocations();
+                case 'location';      app.View.location.Value = value;  app.listDates();
+                case 'date';          app.View.date.Value     = value;  app.listSessions();
+                case {'session', 'protocol'};                   app.View.(name).Value = value;
+                case {'skipEye', 'skipPD', 'showFig', 'save'};  app.View.(name) = value;
+                case 'load';          app.onLoad();
+                case 'use';           app.onTaskUse(value.row, value.value);
+                case 'behaviorQC';    app.onBehaviorQC();
+                case 'spikeQC';       app.onSpikeQC();
+                case 'refresh';       app.refreshAnalysis();
+                case 'edit';          edit(app.currentProtocol().File);
+                case 'registry';      edit('ProtocolRegistry');
+                case {'first', 'last'};  app.onTrialEdit(name, value);
+                case 'allTrials';     app.onResetTrials();
+                case 'go';            app.onGo();
+                case 'closeFigures';  app.onCloseFigures();
+                otherwise;            app.addLog('Unknown action: %s', name);
+            end
+            if isvalid(app);  app.pushView();  end      % the window may have been closed
         end
     end
 
@@ -60,28 +117,26 @@ classdef JLabHub < handle
     % Session selection: each level refills the ones below it
     % =====================================================================
     methods (Access = private)
-        function onBasePath(app)
-            if isfolder(app.W.base.Value)
-                setpref('JLabHub', 'BasePath', app.W.base.Value);
+        function onBasePath(app, p)
+            app.View.basePath = p;
+            if isfolder(p)
+                setpref('JLabHub', 'BasePath', p);
             else
-                app.addLog('Folder not found: %s', app.W.base.Value);
+                app.addLog('Folder not found: %s', p);
             end
             app.listMonkeys();
         end
 
         function onBrowse(app)
-            p = uigetdir(app.W.base.Value, 'Folder that holds the "Monkey <name>" folders');
+            p = uigetdir(app.View.basePath, 'Folder that holds the "Monkey <name>" folders');
             figure(app.Fig);
-            if ischar(p)
-                app.W.base.Value = p;
-                app.onBasePath();
-            end
+            if ischar(p);  app.onBasePath(p);  end
         end
 
         function listMonkeys(app)
-            names = subfolders(app.W.base.Value);
+            names = subfolders(app.View.basePath);
             names = names(startsWith(names, 'Monkey '));
-            setItems(app.W.monkey, extractAfter(names, 'Monkey '), '');
+            app.View.monkey = choices(extractAfter(names, 'Monkey '), '');
             app.listLocations();
         end
 
@@ -89,48 +144,48 @@ classdef JLabHub < handle
             p = app.monkeyFolder();
             names = subfolders(p);
             names = names(cellfun(@(n) isfolder(fullfile(p, n, app.EXPORT_DIR)), names));
-            setItems(app.W.location, names, 'in_lab');
+            app.View.location = choices(names, 'in_lab');
             app.listDates();
         end
 
         function listDates(app)
             names = subfolders(app.exportFolder());
             names = names(~cellfun('isempty', regexp(names, '^\d{4}-\d{2}-\d{2}', 'once')));
-            setItems(app.W.date, flip(sort(names)), '');       % newest first
+            app.View.date = choices(flip(sort(names)), '');       % newest first
             app.listSessions();
         end
 
         function listSessions(app)
             labels = listExportSessions(app.dateFolder());
             labels(cellfun('isempty', labels)) = {app.NO_SESSION};
-            setItems(app.W.session, labels, '');
-            app.updateEnabled();
+            app.View.session = choices(labels, '');
         end
 
-        % char(): the Value of a dropdown without items is {}, not ''.
         function p = monkeyFolder(app)
-            p = fullfile(app.W.base.Value, ['Monkey ' char(app.W.monkey.Value)]);
+            p = fullfile(app.View.basePath, ['Monkey ' app.View.monkey.Value]);
         end
 
         function p = exportFolder(app)
-            p = fullfile(app.monkeyFolder(), char(app.W.location.Value), app.EXPORT_DIR);
+            p = fullfile(app.monkeyFolder(), app.View.location.Value, app.EXPORT_DIR);
         end
 
         function p = dateFolder(app)
-            p = fullfile(app.exportFolder(), char(app.W.date.Value));
+            p = fullfile(app.exportFolder(), app.View.date.Value);
         end
 
         function onLoad(app)
-            label = app.W.session.Value;
+            v = app.View;
+            label = v.session.Value;
             if strcmp(label, app.NO_SESSION);  label = '';  end
             src = struct('Folder', app.dateFolder(), 'Session', label, ...
-                'SkipEye', app.W.skipEye.Value, 'SkipPhotodiode', app.W.skipPD.Value);
-            recName = strtrim(sprintf('%s  %s  %s', app.W.monkey.Value, app.W.date.Value, label));
+                'SkipEye', v.skipEye, 'SkipPhotodiode', v.skipPD);
+            where = {v.monkey.Value, v.location.Value, v.date.Value, label};
+            where = where(~cellfun('isempty', where));
 
-            app.guarded(['Load ' recName], @doLoad);
+            app.guarded(['Load ' strjoin(where, ', ')], @doLoad);
             function doLoad()
                 app.Session = loadAnalysisSession(src);
-                app.W.summaryPanel.Title = ['Loaded: ' recName];
+                app.View.loadedName = strjoin(where([1 3:end]), ', ');
                 app.showSession();
             end
         end
@@ -147,11 +202,8 @@ classdef JLabHub < handle
             kept  = ismember(tasks, s.KeptTasks);
             [~, k] = ismember(string(s.TrialsRaw.Task), string(tasks));
             nTrials = accumarray(k(k > 0), 1, [numel(tasks) 1]);
-            app.W.tasks.Data = table(kept, tasks, nTrials, B.SuccessfulTrials, kept, ...
+            app.View.tasks = table(kept, tasks, nTrials, B.SuccessfulTrials, nTrials .* kept, ...
                 'VariableNames', {'Use', 'Task', 'Trials', 'Successful', 'Kept'});
-
-            n = height(s.Comments);
-            set([app.W.first app.W.last], 'Limits', [1 max(n, 2)]);
             app.onResetTrials();
             app.showUnits();
             app.refreshAnalysis();
@@ -160,20 +212,15 @@ classdef JLabHub < handle
         function showUnits(app)
             kept = app.Session.UnitKept;
             if isempty(kept)
-                app.W.units.Text = 'Units: no spike data';
+                app.View.units = 'Units: no spike data';
             else
-                app.W.units.Text = sprintf('Units kept: %d of %d', sum(kept), numel(kept));
+                app.View.units = sprintf('Units kept: %d of %d', sum(kept), numel(kept));
             end
         end
 
-        function onTaskEdit(app, evt)
+        function onTaskUse(app, r, tf)
             % A task the screening dropped cannot be selected.
-            r = evt.Indices(1);
-            if ~app.W.tasks.Data.Kept(r) && app.W.tasks.Data.Use(r)
-                app.W.tasks.Data.Use(r) = false;
-                app.addLog('%s has too few successful trials and was screened out.', ...
-                    app.W.tasks.Data.Task{r});
-            end
+            app.View.tasks.Use(r) = tf && app.View.tasks.Kept(r) > 0;
             app.refreshAnalysis();
         end
 
@@ -205,15 +252,12 @@ classdef JLabHub < handle
     % =====================================================================
     methods (Access = private)
         function t = selectedTasks(app)
-            t = {};
-            if ~isempty(app.Session)
-                t = app.W.tasks.Data.Task(app.W.tasks.Data.Use);
-            end
+            t = app.View.tasks.Task(app.View.tasks.Use);
         end
 
         function refreshAnalysis(app)
             % Re-reads the registry, so a saved edit shows up without a restart.
-            old = app.W.protocol.Value;
+            old = app.View.protocol.Value;
             try
                 app.Protocols = listProtocols(ProtocolRegistry(), app.selectedTasks());
             catch ME
@@ -222,37 +266,35 @@ classdef JLabHub < handle
             end
             names = {};
             if ~isempty(app.Protocols);  names = {app.Protocols.Name};  end
-            setItems(app.W.protocol, names, old);
-            app.updateEnabled();
+            app.View.protocol = choices(names, old);
         end
 
         function p = currentProtocol(app)
-            p = app.Protocols(strcmp({app.Protocols.Name}, app.W.protocol.Value));
+            p = app.Protocols(strcmp({app.Protocols.Name}, app.View.protocol.Value));
         end
 
         function onResetTrials(app)
-            app.W.first.Value = 1;
-            app.W.last.Value  = height(app.Session.Comments);
-            app.updateEnabled();
+            app.View.first = 1;
+            app.View.last  = height(app.Session.Comments);
         end
 
-        function onTrialEdit(app)
-            r = sort([app.W.first.Value app.W.last.Value]);
-            app.W.first.Value = r(1);
-            app.W.last.Value  = r(2);
-            app.updateEnabled();
+        function onTrialEdit(app, name, value)
+            app.View.(name) = min(max(round(value), 1), height(app.Session.Comments));
+            r = sort([app.View.first app.View.last]);
+            app.View.first = r(1);
+            app.View.last  = r(2);
         end
 
         function tf = isFullRange(app)
-            tf = ~isempty(app.Session) && app.W.first.Value == 1 && ...
-                app.W.last.Value == height(app.Session.Comments);
+            tf = ~isempty(app.Session) && app.View.first == 1 && ...
+                app.View.last == height(app.Session.Comments);
         end
 
         function onGo(app)
             p = app.currentProtocol();
             opts = struct('Tasks', {app.selectedTasks()}, ...
-                'TrialRange', [app.W.first.Value app.W.last.Value], ...
-                'Plot', app.W.showFig.Value, 'Save', app.W.save.Value);
+                'TrialRange', [app.View.first app.View.last], ...
+                'Plot', app.View.showFig, 'Save', app.View.save);
             label = sprintf('%s, trials %d-%d', p.Name, opts.TrialRange);
             nOpened = app.guarded(label, @doRun);
             if opts.Plot && nOpened == 0
@@ -262,10 +304,6 @@ classdef JLabHub < handle
                 app.Result = [];
                 app.Result = runProtocol(app.Session, p, opts);
             end
-        end
-
-        function onEdit(app)
-            edit(app.currentProtocol().File);
         end
 
         function onCloseFigures(app)
@@ -278,7 +316,7 @@ classdef JLabHub < handle
     end
 
     % =====================================================================
-    % Shared: guarded execution, enable state, log
+    % Shared: guarded execution, log
     % =====================================================================
     methods (Access = private)
         function nOpened = guarded(app, label, fcn)
@@ -315,146 +353,14 @@ classdef JLabHub < handle
         function setBusy(app, tf)
             if ~isgraphics(app.Fig);  return;  end
             app.Busy = tf;
-            pointers = {'arrow', 'watch'};
-            app.Fig.Pointer = pointers{1 + tf};
-            app.updateEnabled();
+            app.pushView();
             drawnow;
         end
 
-        function updateEnabled(app)
-            w = app.W;
-            idle   = ~app.Busy;
-            loaded = idle && ~isempty(app.Session);
-            ready  = loaded && ~isempty(app.Protocols);
-            full   = app.isFullRange();
-            if ~isempty(app.Session) && ~full;  w.save.Value = false;  end
-
-            set([w.base w.browse w.monkey w.location w.date w.session w.skipEye w.skipPD], ...
-                'Enable', idle);
-            w.load.Enable = idle && ~isempty(w.session.Value);
-            w.tasks.Enable = char(matlab.lang.OnOffSwitchState(loaded));   % tables take text only
-            set([w.behaviorQC w.first w.last w.reset], 'Enable', loaded);
-            w.spikeQC.Enable = loaded && ~isempty(app.Session.SpikeAll);
-            set([w.protocol w.edit w.go w.showFig], 'Enable', ready);
-            w.save.Enable     = ready && full;
-            w.registry.Enable = idle;
-            w.closeFigs.Enable = idle;
-        end
-
         function addLog(app, fmt, varargin)
-            if ~isgraphics(app.Fig);  return;  end
             msg = sprintf(fmt, varargin{:});
-            old = app.W.log.Value;
-            old(cellfun('isempty', old)) = [];           % an empty area holds one blank line
-            app.W.log.Value = [old; {[char(datetime('now', 'Format', 'HH:mm:ss')) '  ' msg]}];
-            scroll(app.W.log, 'bottom');
-        end
-    end
-
-    % =====================================================================
-    % Layout
-    % =====================================================================
-    methods (Access = private)
-        function buildWindow(app)
-            app.Fig = uifigure('Name', 'JLab Hub', 'Position', [80 80 640 760]);
-            main = uigridlayout(app.Fig, [4 1], 'RowHeight', {140, '1.2x', 170, '1x'});
-            cb = @(f) (@(~, ~) f());
-
-            % --- Session ---
-            app.W.sessionPanel = uipanel(main, 'Title', 'Session');
-            g = uigridlayout(app.W.sessionPanel, [3 5], ...
-                'RowHeight', {24, 24, 24}, 'ColumnWidth', {70, '1x', '1x', '1x', '1x'}, 'RowSpacing', 8);
-            uilabel(g, 'Text', 'Base path');
-            app.W.base = uieditfield(g, 'text', 'ValueChangedFcn', cb(@app.onBasePath));
-            app.W.base.Layout.Column = [2 4];
-            app.W.browse = uibutton(g, 'Text', 'Browse', 'ButtonPushedFcn', cb(@app.onBrowse));
-            uilabel(g, 'Text', 'Recording');
-            app.W.monkey   = uidropdown(g, 'Tooltip', 'Monkey',   'ValueChangedFcn', cb(@app.listLocations));
-            app.W.location = uidropdown(g, 'Tooltip', 'Location', 'ValueChangedFcn', cb(@app.listDates));
-            app.W.date     = uidropdown(g, 'Tooltip', 'Date',     'ValueChangedFcn', cb(@app.listSessions));
-            app.W.session  = uidropdown(g, 'Tooltip', 'Session',  'ValueChangedFcn', cb(@app.updateEnabled));
-            app.W.skipEye = uicheckbox(g, 'Text', 'Skip eyes and RT');
-            app.W.skipEye.Layout.Column = [2 3];
-            app.W.skipPD  = uicheckbox(g, 'Text', 'Skip photodiode');
-            app.W.load    = uibutton(g, 'Text', 'Load', 'ButtonPushedFcn', cb(@app.onLoad));
-
-            % --- Summary ---
-            app.W.summaryPanel = uipanel(main, 'Title', 'No session loaded');
-            g = uigridlayout(app.W.summaryPanel, [2 3], 'RowHeight', {'1x', 24}, 'ColumnWidth', {'1x', 110, 110});
-            app.W.tasks = uitable(g, 'ColumnName', {'Use', 'Task', 'Trials', 'Successful', 'Kept'}, ...
-                'RowName', {}, 'ColumnWidth', {45, 'auto', 70, 85, 50}, ...
-                'ColumnEditable', [true false false false false], ...
-                'CellEditCallback', @(~, e) app.onTaskEdit(e));
-            app.W.tasks.Layout.Column = [1 3];
-            app.W.units      = uilabel(g, 'Text', '');
-            app.W.behaviorQC = uibutton(g, 'Text', 'Behavior QC', 'ButtonPushedFcn', cb(@app.onBehaviorQC));
-            app.W.spikeQC    = uibutton(g, 'Text', 'Spike QC',    'ButtonPushedFcn', cb(@app.onSpikeQC));
-
-            % --- Analysis ---
-            app.W.analysisPanel = uipanel(main, 'Title', 'Analysis');
-            g = uigridlayout(app.W.analysisPanel, [4 5], ...
-                'RowHeight', {24, 24, 24, 24}, 'ColumnWidth', {70, '1x', '1x', 100, 100}, 'RowSpacing', 8);
-            uilabel(g, 'Text', 'Protocol');
-            app.W.protocol = uidropdown(g, 'Items', {}, 'DropDownOpeningFcn', cb(@app.refreshAnalysis));
-            app.W.protocol.Layout.Column = [2 3];
-            app.W.edit     = uibutton(g, 'Text', 'Edit protocol', 'ButtonPushedFcn', cb(@app.onEdit));
-            app.W.registry = uibutton(g, 'Text', 'Add protocol', 'ButtonPushedFcn', @(~, ~) edit('ProtocolRegistry'), ...
-                'Tooltip', 'Open ProtocolRegistry.m: one line per protocol');
-            num = {'numeric', 'Limits', [1 2], 'RoundFractionalValues', 'on', ...
-                'ValueDisplayFormat', '%d', 'Value', 1, 'ValueChangedFcn', cb(@app.onTrialEdit)};
-            uilabel(g, 'Text', 'Trials', 'Tooltip', 'Trial order over the whole recording, all tasks');
-            app.W.first = uieditfield(g, num{:});
-            app.W.last  = uieditfield(g, num{:});
-            app.W.reset = uibutton(g, 'Text', 'All trials', 'ButtonPushedFcn', cb(@app.onResetTrials));
-            app.W.showFig = uicheckbox(g, 'Text', 'Show figures', 'Value', true);
-            app.W.showFig.Layout.Row = 3;  app.W.showFig.Layout.Column = 2;
-            app.W.save = uicheckbox(g, 'Text', 'Save output', 'Tooltip', ...
-                'Let the protocol write its caches and summaries. Full trial range only.');
-            app.W.save.Layout.Row = 3;     app.W.save.Layout.Column = 3;
-            app.W.go = uibutton(g, 'Text', 'Go', 'ButtonPushedFcn', cb(@app.onGo));
-            app.W.go.Layout.Row = 4;       app.W.go.Layout.Column = [2 3];
-            app.W.closeFigs = uibutton(g, 'Text', 'Close figures', 'ButtonPushedFcn', cb(@app.onCloseFigures));
-            app.W.closeFigs.Layout.Row = 4;  app.W.closeFigs.Layout.Column = [4 5];
-
-            % --- Log ---
-            app.W.logPanel = uipanel(main, 'Title', 'Log');
-            g = uigridlayout(app.W.logPanel, [1 1]);
-            app.W.log = uitextarea(g, 'Editable', 'off');
-
-            app.applyTheme();
-        end
-
-        function applyTheme(app)
-            % Colors and fonts only; the palette is THEME.
-            w = app.W;
-            c = app.THEME;
-            theme(app.Fig, 'light');            % dark mode would mix with the palette
-            app.Fig.Color = c.window;
-            set(findall(app.Fig, 'Type', 'uigridlayout'), 'BackgroundColor', c.window);
-            set(findall(app.Fig, '-property', 'FontColor'), 'FontColor', c.text);
-
-            panels = {w.sessionPanel, c.session; w.summaryPanel, c.summary; ...
-                      w.analysisPanel, c.analysis; w.logPanel, c.log};
-            for k = 1:size(panels, 1)
-                [pnl, clr] = panels{k, :};
-                set(pnl, 'BackgroundColor', clr, 'ForegroundColor', c.text, ...
-                    'FontWeight', 'bold', 'FontAngle', 'italic', 'FontSize', 14);
-                pnl.Children.BackgroundColor = clr;     % the grid covers the panel
-            end
-
-            set([w.base w.first w.last w.log w.monkey w.location w.date w.session w.protocol], ...
-                'BackgroundColor', c.field);
-            w.tasks.BackgroundColor = hex2rgb({c.field; c.window});
-            w.tasks.ForegroundColor = c.text;
-
-            buttons = {w.load, c.load; w.go, c.go; w.closeFigs, c.close; ...
-                [w.browse w.reset], c.select; ...
-                [w.behaviorQC w.spikeQC w.edit w.registry], c.tool};
-            for k = 1:size(buttons, 1)
-                set(buttons{k, 1}, 'BackgroundColor', buttons{k, 2}, ...
-                    'FontColor', c.buttonText, 'FontWeight', 'bold');
-            end
-            set([w.load w.go], 'FontSize', 14, 'FontAngle', 'italic');
+            app.View.log{end + 1} = [char(datetime('now', 'Format', 'HH:mm:ss')) ' ' msg];
+            app.pushView();
         end
     end
 end
@@ -469,9 +375,21 @@ function names = subfolders(p)
     names = {d([d.isdir] & ~startsWith({d.name}, '.')).name};
 end
 
-function setItems(dd, items, prefer)
-% Fill a dropdown, selecting `prefer` when it is among the items, else the first.
-    dd.Items = items;
-    if isempty(items);  return;  end
-    if ismember(prefer, items);  dd.Value = prefer;  else;  dd.Value = items{1};  end
+function list = choices(items, prefer)
+% Content of a dropdown, selecting `prefer` when it is among the items, else the first.
+    list = struct('Items', {items}, 'Value', '');
+    if ismember(prefer, items);  list.Value = prefer;
+    elseif ~isempty(items);      list.Value = items{1};  end
+end
+
+function v = initialView()
+% Every field the page reads, except .on (which controls are enabled).
+    none  = choices({}, '');
+    tasks = table(false(0, 1), cell(0, 1), zeros(0, 1), zeros(0, 1), zeros(0, 1), ...
+        'VariableNames', {'Use', 'Task', 'Trials', 'Successful', 'Kept'});
+    v = struct('basePath', '', 'monkey', none, 'location', none, 'date', none, ...
+        'session', none, 'skipEye', false, 'skipPD', false, ...
+        'loadedName', '', 'tasks', tasks, 'units', '', ...
+        'protocol', none, 'first', 1, 'last', 1, 'showFig', true, 'save', false, ...
+        'log', {{}});
 end
