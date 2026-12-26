@@ -56,9 +56,15 @@ savepath
 JLab/
 ├── BlackRockFileLoader.m         # driver: sets config, runs the batch loop, exports CSV/txt
 ├── BlackRockFileAnalyzer.m      # reads trials CSV, fits/plots the psychometric curve
+├── JLabHub.m                   # GUI: load a session once, run any registered protocol on it
+├── installHubApp.m             # run once to put JLabHub in the MATLAB Apps tab
 ├── CageTrainingDataLoading.m    # concatenates cage-trainer .json trials into one CSV
 ├── CageTrainingDataAnalyzer.m   # reads that CSV, plots the psychometric curve
+├── Protocol/
+│   ├── ProtocolRegistry.m           # the list of protocols JLabHub offers
+│   └── <TaskName>/                  # one folder of analysis protocols per task
 └── ToolsAndFunctions/
+    ├── HubTools/                    # load / list / run functions behind JLabHub
     ├── LoadingTools/
     │   └── BlackrockLoader.m         # class: schema-checked load + comment parsing
     ├── AnalyzeTools/
@@ -79,6 +85,8 @@ JLab/
      caches, temp files and summaries go to `export_data/<date>/<tLabel>/` and
      are keyed `<date>_<tLabel>` in the master summary CSVs, so sessions of one
      day never overwrite each other.
+   - or, instead of the analyzer script, explore the session in the GUI: `JLabHub`
+     (see [Exploring a session with the GUI](#exploring-a-session-with-the-gui-jlabhub)).
 
 `BlackRockFileLoader.m` is a thin **driver script**: it sets the run config,
 constructs a `BlackrockLoader`, and loops over date folders calling
@@ -751,6 +759,131 @@ from exactly its own files and the multi-file selection dialog never appears.
 > Note: a single `.nev` recording may contain several experiment sessions
 > (the task started/stopped multiple times). These are tracked per session
 > within each file via the `Session` column, independent of the batch-folder loop.
+
+### Exploring a session with the GUI (`JLabHub`)
+
+`JLabHub` loads a session once, then runs any registered analysis protocol on
+the tasks and trials you choose, without reloading. It is an alternative to
+`BlackRockFileAnalyzer.m`, not a replacement: the script does not use the hub
+and keeps working on its own.
+
+<img src="docs/images/jlabhub.png" width="560" alt="The JLabHub window, with numbers marking the steps below">
+
+*Example values. The numbers match the steps below.*
+
+#### Before you start: load and parse the raw data
+
+The hub reads parsed files, not the raw `.nev`/`.ns2` recordings, so run the
+loader once for each new recording:
+
+1. In `BlackRockFileLoader.m`, set `Basic_Path`, `Monkey`, `Location` and
+   `Folder` (see [Setting up the data path](#setting-up-the-data-path)).
+2. Run it. It parses the comments, eye, photodiode and spike data and writes the
+   result to `export_data/<YYYY-MM-DD>/`, which is where the hub looks.
+
+Then type `JLabHub` in MATLAB, or start it from the
+[Apps tab](#starting-the-hub-from-the-apps-tab).
+
+#### Using the hub
+
+1. **Choose the recording.** Set **Base path** to the folder that holds the
+   `Monkey <name>` folders (the loader's `Basic_Path`); the hub remembers it.
+   Then pick monkey, location, date and session (`t1500`, ...). It starts on
+   Porthos (`DEFAULT_MONKEY` in `JLabHub.m`) and the latest date up to today. Exports without
+   a session label show as `(unlabelled)`.
+2. **Load.** This runs the preprocessing (behavior, eye calibration, RT,
+   photodiode, spikes). Results already cached are reused, so the first load of
+   a session is the slow one. Tick **Skip eyes and RT** or **Skip photodiode** to
+   leave those out.
+3. **Choose the tasks.** Tick one or more. **Trials** is all trials of the task,
+   **Successful** the successful ones, and **Kept** the trials of tasks that passed
+   the screening: 0 means the task had too few successful trials and cannot be
+   ticked.
+4. **Check the quality** (optional). **Behavior QC** and **Spike QC** open their
+   figures. Closing the spike navigator applies its unit exclusions.
+5. **Choose a protocol.** The list shows only the protocols that can run on the
+   ticked tasks.
+6. **Choose the trials** (optional). The range counts trials over the whole
+   recording, across tasks (not `Trial_number`). **All trials** resets it.
+7. **Go.** Change the task, protocol or trials and press **Go** again as often as
+   you like. **Close figures** closes the figures the hub opened. Errors are shown
+   in the log, with details in the command window.
+
+**Save output** is off by default, so protocols only display. Tick it to let a
+protocol write its caches and summaries. It needs the full trial range, because
+saved files do not record which trials were used. RFPlot updates its cache with
+figures on, and the master summary CSV only with **Show figures** off.
+
+To continue in the command window, start it with `hub = JLabHub`: `hub.Session`
+is the loaded session and `hub.Result` the last protocol's output.
+
+#### Editing a protocol
+
+**Edit protocol** opens the selected protocol's function in the MATLAB editor.
+Change it, save, and press **Go** again; no reload is needed. The script
+`BlackRockFileAnalyzer.m` calls the same functions, so it gets the change too.
+
+#### Adding a protocol
+
+1. Write the function in `Protocol/<TaskName>/` (or `Protocol/MultiTask/` if it
+   uses several tasks). In a new folder, run `addpath` on it or restart the hub
+   so MATLAB finds it. For example, `Protocol/MultiTask/TaskCounts.m`:
+
+   ```matlab
+   function result = TaskCounts(data, ~, doPlot)
+   % Number of trials per task in the selected range.
+       result = computeCounts(data.comments);
+       if doPlot;  plotCounts(result);  end
+   end
+
+   function counts = computeCounts(trials)
+       counts = groupsummary(trials, 'Task');
+   end
+
+   function plotCounts(counts)
+       figure('Name', 'Trials per task');
+       bar(categorical(counts.Task), counts.GroupCount);
+       ylabel('Trials');
+   end
+   ```
+
+   `data` holds only the chosen trials: `data.comments` is the trials table
+   (`data.comments.Task` tells the tasks apart) and `data.spike` the spikes of the
+   kept units.
+
+2. Press **Add protocol**. It opens `Protocol/ProtocolRegistry.m`; add one entry
+   to the list and save:
+
+   ```matlab
+   entry('Trials per task', 'session', {}, 'any', 'TaskCounts', ...
+       @(d, o) TaskCounts(d, o.cfg, o.plot))
+   ```
+
+   | Argument | Meaning |
+   | --- | --- |
+   | `'Trials per task'` | name shown in the hub |
+   | `'session'` | runs on one session (the only kind the hub lists so far) |
+   | `{}` | task names it accepts, e.g. `{'time_delay_experiment'}`; `{}` = any task |
+   | `'any'` | runs on whichever of those tasks are ticked; `'all'` = needs every one |
+   | `'TaskCounts'` | function that **Edit protocol** opens |
+   | `@(d, o) ...` | how to call it; `o` has `.cfg`, `.plot`, `.savePath` and `.reCompute` |
+
+3. Go back to the hub. The protocol is in the list as soon as you move the mouse
+   to it.
+
+To run it from the script as well, add a `case` to the `switch` in
+`BlackRockFileAnalyzer.m`.
+
+#### Starting the hub from the Apps tab
+
+Open `installHubApp.m` (next to `JLabHub.m`) and press **Run**, once per
+computer. It installs a small launcher that opens the hub from this folder, so code changes
+need no reinstall. Run it again only if you move the JLab folder.
+
+#### Changing the look
+
+Layout and colors are in `ToolsAndFunctions/HubTools/hubPage.html` (colors are
+the variables at the top); everything the hub does is in `JLabHub.m`.
 
 ### Cage trainer data
 

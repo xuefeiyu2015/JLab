@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<!--
+  The JLabHub window. It only draws and reports clicks: JLabHub.m sends the whole
+  view as Data (see pushView there) and receives one named event per user action
+  (see onEvent there). Every color is a variable in :root.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    color-scheme: light;
+    --header: #4D3D6F;  --window: #F2F3F4;  --card: #FFFFFF;  --band: #EBEAEE;
+    --field: #F5F4F8;   --line: #BDB7CA;    --rule: #ECEBF0;
+    --pale: #E8E3F4;    --paleHover: #DAD2EE;
+    --mid: #7F62C2;     --midHover: #6E51B1;  --darkHover: #3E3059;
+    --log: #E5E1EE;     --badge: #86B851;
+    --text: #2A2140;    --muted: #6B6280;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: linear-gradient(var(--header) 70px, var(--window) 70px) no-repeat var(--window);
+    color: var(--text); font: 13px "Helvetica Neue", Helvetica, Arial, sans-serif;
+    display: flex; flex-direction: column; gap: 13px; padding: 12px 18px 18px;
+    min-height: 700px; user-select: none;
+  }
+  body.locked, body.locked * { cursor: progress !important; }
+  h2 { margin: 0; font-size: 15px; }
+  .card {
+    background: var(--card); border-radius: 9px; overflow: hidden; flex: none;
+    box-shadow: 0 1px 4px rgba(42, 33, 64, .22);
+  }
+  .row { display: grid; gap: 9px; align-items: center; padding: 12px 17px; }
+  .band { background: var(--band); }
+  .path { grid-template-columns: 69px 1fr 102px; }
+  .rec  { grid-template-columns: 69px repeat(4, minmax(0, 1fr)); }
+  .opts { grid-template-columns: auto auto 1fr; gap: 21px; }
+  .head { background: var(--header); color: #fff; grid-template-columns: 1fr auto; height: 40px; padding-block: 0; }
+  .foot { grid-template-columns: 1fr 117px 117px; }
+  .form { display: grid; gap: 9px; align-items: center; padding: 15px 17px;
+          grid-template-columns: 69px minmax(0, 1fr) auto minmax(0, 1fr) 108px 108px; }
+  .form h2 { grid-column: 1 / -1; }
+
+  input, select, button { font: inherit; color: inherit; height: 34px; min-width: 0; width: 100%; }
+  input[type=text], input[type=number], select {
+    background: var(--field); border: 0; border-bottom: 1px solid var(--line);
+    border-radius: 3px 3px 0 0; padding: 0 11px;
+  }
+  .band select { background-color: var(--card); }
+  input[type=number] { text-align: right; appearance: textfield; }
+  input::-webkit-inner-spin-button { display: none; }
+  select {
+    appearance: none; padding-right: 26px; text-overflow: ellipsis;
+    /* the arrow, as two gradient triangles: with an SVG image MATLAB's exportapp fails */
+    background-image: linear-gradient(to top right, transparent 50%, var(--header) 50%),
+                      linear-gradient(to top left,  transparent 50%, var(--header) 50%);
+    background-size: 5px 5px; background-repeat: no-repeat;
+    background-position: right 14px center, right 10px center;
+  }
+  button { border: 0; border-radius: 7px; font-weight: 600; background: var(--pale); color: var(--header); }
+  button:hover:enabled { background: var(--paleHover); }
+  button.mid  { background: var(--mid); color: #fff; }
+  button.mid:hover:enabled  { background: var(--midHover); }
+  button.dark { background: var(--header); color: #fff; height: 38px; }
+  button.dark:hover:enabled { background: var(--darkHover); }
+  .tall { height: 38px; }
+  input[type=checkbox] { width: 15px; height: 15px; margin: 0; accent-color: var(--header); flex: none; }
+  label.tick { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  :disabled, label.tick:has(:disabled) { opacity: .45; }
+  label.tick:has(:disabled) input { opacity: 1; }
+  :focus-visible { outline: 2px solid var(--mid); outline-offset: 1px; }
+
+  #badge { background: var(--badge); color: #1F2E0C; font-weight: 600; border-radius: 3px; padding: 4px 9px; }
+  /* About three tasks fit; more scroll inside the card. */
+  .tasks { height: 132px; overflow-y: auto; border-bottom: 1px solid var(--rule); }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th { position: sticky; top: 0; background: var(--band); color: var(--header); height: 29px; }
+  td { height: 33px; border-bottom: 1px solid var(--rule); }
+  th, td { text-align: left; padding: 0 17px; }
+  td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .n { text-align: right; font-variant-numeric: tabular-nums; }
+  td:last-child { font-weight: 700; }
+  tr:last-child td { border-bottom: 0; }
+  td input { display: block; }
+  tr.off td { color: var(--muted); }
+  #units { color: var(--muted); }
+
+  .log { background: var(--log); border-radius: 9px; padding: 12px 17px; flex: 1 1 110px; min-height: 110px;
+         display: flex; flex-direction: column; gap: 5px; }
+  .log h2 { font-size: 13px; }
+  #log { flex: 1 1 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+         font: 12px/20px Menlo, monospace; user-select: text; }
+</style>
+</head>
+<body>
+  <!-- data-on: the flag of view.on that enables the control -->
+  <section class="card">
+    <div class="row path">
+      <b>Base path</b>
+      <input id="basePath" type="text" spellcheck="false" aria-label="Base path" data-on="idle">
+      <button id="browse" data-on="idle">Browse</button>
+    </div>
+    <div class="row rec band">
+      <b>Recording</b>
+      <select id="monkey"   title="Monkey"   data-on="idle"></select>
+      <select id="location" title="Location" data-on="idle"></select>
+      <select id="date"     title="Date"     data-on="idle"></select>
+      <select id="session"  title="Session"  data-on="idle"></select>
+    </div>
+    <div class="row opts">
+      <label class="tick"><input id="skipEye" type="checkbox" data-on="idle">Skip eyes and RT</label>
+      <label class="tick"><input id="skipPD"  type="checkbox" data-on="idle">Skip photodiode</label>
+      <button id="load" class="locks" data-on="canLoad">Load</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row head"><h2 id="loadedName"></h2><span id="badge">Loaded</span></div>
+    <div class="tasks">
+      <table>
+        <thead><tr><th style="width:62px">Use</th><th>Task</th><th class="n" style="width:85px">Trials</th>
+          <th class="n" style="width:112px">Successful</th>
+          <th class="n" style="width:92px" title="Trials of the tasks that passed the screening; 0 = task screened out">Kept</th></tr></thead>
+        <tbody id="tasks"></tbody>
+      </table>
+    </div>
+    <div class="row foot">
+      <span id="units"></span>
+      <button id="behaviorQC" class="mid locks" data-on="loaded">Behavior QC</button>
+      <button id="spikeQC"    class="mid locks" data-on="hasSpikes">Spike QC</button>
+    </div>
+  </section>
+
+  <section class="card form">
+    <h2>Analysis</h2>
+    <span>Protocol</span>
+    <select id="protocol" style="grid-column:2/5" aria-label="Protocol" data-on="ready"></select>
+    <button id="edit" data-on="ready">Edit protocol</button>
+    <button id="registry" data-on="idle" title="Open ProtocolRegistry.m: one line per protocol">Add protocol</button>
+
+    <span title="Trial order over the whole recording, all tasks">Trials</span>
+    <input id="first" type="number" step="1" aria-label="First trial" data-on="loaded">
+    <span>to</span>
+    <input id="last"  type="number" step="1" aria-label="Last trial" data-on="loaded">
+    <button id="allTrials" data-on="loaded">All trials</button>
+
+    <div style="grid-column:2/-1; display:flex; gap:21px; height:26px">
+      <label class="tick"><input id="showFig" type="checkbox" data-on="ready">Show figures</label>
+      <label class="tick" title="Let the protocol write its caches and summaries. Full trial range only.">
+        <input id="save" type="checkbox" data-on="canSave">Save output</label>
+    </div>
+
+    <button id="go" class="dark locks" style="grid-column:2/5" data-on="ready">Go</button>
+    <button id="closeFigures" class="tall" style="grid-column:5/7" data-on="idle">Close figures</button>
+  </section>
+
+  <section class="log"><h2>Log</h2><div id="log"></div></section>
+
+<script>
+function setup(hub) {
+  const $ = id => document.getElementById(id);
+  const send = (name, data = '') => hub.sendEventToMATLAB(name, data);
+
+  // Until MATLAB answers with a new view, a second click must not queue a second run.
+  function lock() {
+    document.body.classList.add('locked');
+    document.querySelectorAll('[data-on], #tasks input').forEach(e => e.disabled = true);
+  }
+
+  document.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    if (b.classList.contains('locks')) lock();
+    send(b.id);
+  }));
+  document.querySelectorAll('select').forEach(e => e.addEventListener('change', () => send(e.id, e.value)));
+  document.querySelectorAll('[data-on][type=checkbox]').forEach(e =>
+    e.addEventListener('change', () => send(e.id, e.checked)));
+  document.querySelectorAll('[type=text], [type=number]').forEach(e => {
+    // A view that arrives while the user types must not overwrite the text.
+    e.addEventListener('input', () => e.dataset.typing = '1');
+    e.addEventListener('blur',  () => delete e.dataset.typing);
+    e.addEventListener('change', () => {
+      delete e.dataset.typing;
+      send(e.id, e.type === 'number' ? e.valueAsNumber || 0 : e.value);
+    });
+  });
+  // A saved registry edit shows up when the user reaches for the list.
+  $('protocol').addEventListener('pointerenter', () => { if (!$('protocol').disabled) send('refresh'); });
+
+  function setText(e, value) { if (!e.dataset.typing) e.value = value; }
+
+  function fill(e, list) {
+    const old = [...e.options].map(o => o.value);
+    if (JSON.stringify(old) !== JSON.stringify(list.Items))
+      e.replaceChildren(...list.Items.map(t => new Option(t, t)));
+    e.value = list.Value;
+  }
+
+  function taskRow(t, k, enabled) {
+    const tr = document.createElement('tr');
+    const box = Object.assign(document.createElement('input'),
+      { type: 'checkbox', checked: t.Use, disabled: !enabled || !t.Kept, ariaLabel: 'Use ' + t.Task });
+    box.addEventListener('change', () => send('use', { row: k + 1, value: box.checked }));
+    tr.insertCell().append(box);
+    tr.insertCell().textContent = t.Task;
+    [t.Trials, t.Successful, t.Kept].forEach(v =>
+      Object.assign(tr.insertCell(), { className: 'n', textContent: v }));
+    if (!t.Kept) { tr.className = 'off'; tr.title = 'Screened out: too few successful trials'; }
+    return tr;
+  }
+
+  function render() {
+    const v = hub.Data;
+    if (!v || !v.on) return;        // nothing sent yet
+    document.body.classList.toggle('locked', !v.on.idle);
+    document.querySelectorAll('[data-on]').forEach(e => e.disabled = !v.on[e.dataset.on]);
+
+    setText($('basePath'), v.basePath);
+    setText($('first'), v.first);
+    setText($('last'), v.last);
+    ['monkey', 'location', 'date', 'session', 'protocol'].forEach(id => fill($(id), v[id]));
+    ['skipEye', 'skipPD', 'showFig', 'save'].forEach(id => $(id).checked = v[id]);
+
+    $('loadedName').textContent = v.loadedName || 'No session loaded';
+    $('badge').hidden = !v.loadedName;
+    $('units').textContent = v.units;
+    $('tasks').replaceChildren(...v.tasks.map((t, k) => taskRow(t, k, v.on.loaded)));
+
+    const text = v.log.join('\n');
+    if ($('log').textContent !== text) {
+      $('log').textContent = text;
+      $('log').scrollTop = $('log').scrollHeight;
+    }
+  }
+  hub.addEventListener('DataChanged', render);
+  render();
+}
+</script>
+</body>
+</html>

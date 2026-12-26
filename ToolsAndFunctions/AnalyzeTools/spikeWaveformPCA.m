@@ -49,7 +49,8 @@ function P = spikeWaveformPCA(W, labels, nGroups, maxPts)
         labels = labels(keep);
     end
 
-    [coeff, score, ~, ~, explained, mu] = pca(W, 'NumComponents', 3);
+    % double: in single, pca() mistakes the small components for zero and warns.
+    [coeff, score, ~, ~, explained, mu] = pca(double(W), 'NumComponents', 3);
     if size(score,2) < 3
         P.status = 'rankdef';
         return
