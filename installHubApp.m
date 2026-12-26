@@ -1,6 +1,6 @@
 function appInfo = installHubApp(outFolder)
-% Put JLabHub in the MATLAB Apps tab. Run once per computer; run again after
-% moving the JLab folder.
+% Put JLabHub in the MATLAB Apps tab: open this file and press Run, once per
+% computer. Run it again after moving the JLab folder.
 %
 %   installHubApp             build the app and install it, replacing any copy
 %   installHubApp(outFolder)  only write JLabHub.mlappinstall to outFolder
@@ -15,14 +15,14 @@ function appInfo = installHubApp(outFolder)
 % Xuefei Yu Dec 2026
 
     APP_ID = '6f0b7c52-3f0e-4c0b-9a55-2d1c7e8a4b10';  % fixed: always the same app
-    here   = fileparts(mfilename('fullpath'));
-    jlabRoot = fileparts(fileparts(here));
+    jlabRoot = fileparts(mfilename('fullpath'));
+    iconDir  = fullfile(jlabRoot, 'ToolsAndFunctions', 'HubTools', 'appIcon');
     appInfo  = [];
 
     buildDir = tempname;
     mkdir(buildDir);
     cleaner = onCleanup(@() rmdir(buildDir, 's'));
-    copyfile(fullfile(here, 'appIcon', 'icon_*.png'), buildDir);
+    copyfile(fullfile(iconDir, 'icon_*.png'), buildDir);
     writelines(launcherCode(jlabRoot), fullfile(buildDir, 'JLabHubLauncher.m'));
     prj = fullfile(buildDir, 'JLabHub.prj');
     writelines(projectText(prj, buildDir, APP_ID), prj);
@@ -43,13 +43,25 @@ function appInfo = installHubApp(outFolder)
 end
 
 function removeInstalledCopies(appId)
-% Uninstall every installed copy of the app. MATLAB can add a reinstall beside
-% the old copy ('JLabHub - 1') instead of replacing it, and matlab.apputil.install
-% then fails because two apps share one id.
+% Remove every installed copy of the app. matlab.apputil.install fails when two
+% folders carry one app id, and MATLAB lists only one entry per id: uninstalling
+% removes that copy and leaves any other folder ('JLabHub - 1') behind.
     addons = matlab.addons.installedAddons;
     if ~isempty(addons) && any(addons.Identifier == appId)
         matlab.addons.uninstall(appId, 'All');
     end
+
+    apps = matlab.apputil.getInstalledAppInfo;
+    if isempty(apps);  return;  end
+    folders = {apps.location};
+    leftover = folders(cellfun(@(p) hasAppId(p, appId), folders));
+    cellfun(@(p) rmdir(p, 's'), leftover);
+end
+
+function tf = hasAppId(folder, appId)
+% True only for a folder whose own app metadata names this app.
+    meta = fullfile(folder, 'resources', 'addons_core.xml');
+    tf = isfile(meta) && contains(fileread(meta), ['<identifier>' appId '</identifier>']);
 end
 
 function txt = launcherCode(jlabRoot)

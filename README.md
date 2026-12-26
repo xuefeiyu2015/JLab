@@ -57,6 +57,7 @@ JLab/
 ├── BlackRockFileLoader.m         # driver: sets config, runs the batch loop, exports CSV/txt
 ├── BlackRockFileAnalyzer.m      # reads trials CSV, fits/plots the psychometric curve
 ├── JLabHub.m                   # GUI: load a session once, run any registered protocol on it
+├── installHubApp.m             # run once to put JLabHub in the MATLAB Apps tab
 ├── CageTrainingDataLoading.m    # concatenates cage-trainer .json trials into one CSV
 ├── CageTrainingDataAnalyzer.m   # reads that CSV, plots the psychometric curve
 ├── Protocol/
@@ -787,7 +788,8 @@ Then type `JLabHub` in MATLAB, or start it from the
 
 1. **Choose the recording.** Set **Base path** to the folder that holds the
    `Monkey <name>` folders (the loader's `Basic_Path`); the hub remembers it.
-   Then pick monkey, location, date and session (`t1500`, ...). Exports without
+   Then pick monkey, location, date and session (`t1500`, ...). It starts on
+   Porthos (`DEFAULT_MONKEY` in `JLabHub.m`) and the latest date up to today. Exports without
    a session label show as `(unlabelled)`.
 2. **Load.** This runs the preprocessing (behavior, eye calibration, RT,
    photodiode, spikes). Results already cached are reused, so the first load of
@@ -874,8 +876,8 @@ To run it from the script as well, add a `case` to the `switch` in
 
 #### Starting the hub from the Apps tab
 
-Run `installHubApp` (in `ToolsAndFunctions/HubTools/`) once per computer. It
-installs a small launcher that opens the hub from this folder, so code changes
+Open `installHubApp.m` (next to `JLabHub.m`) and press **Run**, once per
+computer. It installs a small launcher that opens the hub from this folder, so code changes
 need no reinstall. Run it again only if you move the JLab folder.
 
 #### Changing the look

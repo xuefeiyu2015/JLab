@@ -33,6 +33,7 @@ classdef JLabHub < handle
 
     properties (Constant, Access = private)
         DEFAULT_PATH = '/Users/xuefeiyu/Documents/XuefeiFile/WorkRelated/Data'
+        DEFAULT_MONKEY = 'Porthos'      % selected at start when present
         EXPORT_DIR   = 'export_data'
         NO_SESSION   = '(unlabelled)'   % export made before session labels
     end
@@ -136,7 +137,7 @@ classdef JLabHub < handle
         function listMonkeys(app)
             names = subfolders(app.View.basePath);
             names = names(startsWith(names, 'Monkey '));
-            app.View.monkey = choices(extractAfter(names, 'Monkey '), '');
+            app.View.monkey = choices(extractAfter(names, 'Monkey '), app.DEFAULT_MONKEY);
             app.listLocations();
         end
 
@@ -151,7 +152,8 @@ classdef JLabHub < handle
         function listDates(app)
             names = subfolders(app.exportFolder());
             names = names(~cellfun('isempty', regexp(names, '^\d{4}-\d{2}-\d{2}', 'once')));
-            app.View.date = choices(flip(sort(names)), '');       % newest first
+            names = flip(sort(names));                  % newest first
+            app.View.date = choices(names, latestUntilToday(names));
             app.listSessions();
         end
 
@@ -373,6 +375,14 @@ function names = subfolders(p)
     if ~isfolder(p);  return;  end
     d = dir(p);
     names = {d([d.isdir] & ~startsWith({d.name}, '.')).name};
+end
+
+function name = latestUntilToday(names)
+% The most recent date folder that is not in the future ('' = none). names: newest first.
+    dates = string(regexp(names, '^\d{4}-\d{2}-\d{2}', 'match', 'once'));
+    k = find(dates <= string(datetime('today', 'Format', 'yyyy-MM-dd')), 1);
+    name = '';
+    if ~isempty(k);  name = names{k};  end
 end
 
 function list = choices(items, prefer)
