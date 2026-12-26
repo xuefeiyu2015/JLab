@@ -2,7 +2,7 @@ function appInfo = installHubApp(outFolder)
 % Put JLabHub in the MATLAB Apps tab. Run once per computer; run again after
 % moving the JLab folder.
 %
-%   installHubApp             build the app and install it (or update it)
+%   installHubApp             build the app and install it, replacing any copy
 %   installHubApp(outFolder)  only write JLabHub.mlappinstall to outFolder
 %
 % The app is a launcher holding just the location of this JLab folder: it opens
@@ -14,7 +14,7 @@ function appInfo = installHubApp(outFolder)
 %
 % Xuefei Yu Dec 2026
 
-    APP_ID = '6f0b7c52-3f0e-4c0b-9a55-2d1c7e8a4b10';  % fixed: a reinstall updates
+    APP_ID = '6f0b7c52-3f0e-4c0b-9a55-2d1c7e8a4b10';  % fixed: always the same app
     here   = fileparts(mfilename('fullpath'));
     jlabRoot = fileparts(fileparts(here));
     appInfo  = [];
@@ -36,8 +36,19 @@ function appInfo = installHubApp(outFolder)
     if nargin > 0
         copyfile(pkgFile, outFolder);
     else
+        removeInstalledCopies(APP_ID);
         appInfo = matlab.apputil.install(pkgFile);
         fprintf('JLabHub is in the Apps tab (%s: %s).\n', appInfo.status, appInfo.location);
+    end
+end
+
+function removeInstalledCopies(appId)
+% Uninstall every installed copy of the app. MATLAB can add a reinstall beside
+% the old copy ('JLabHub - 1') instead of replacing it, and matlab.apputil.install
+% then fails because two apps share one id.
+    addons = matlab.addons.installedAddons;
+    if ~isempty(addons) && any(addons.Identifier == appId)
+        matlab.addons.uninstall(appId, 'All');
     end
 end
 
