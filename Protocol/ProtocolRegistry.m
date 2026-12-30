@@ -25,6 +25,10 @@ function R = ProtocolRegistry()
 %                    .plot      draw figures
 %                    .savePath  session folder, or '' = write nothing
 %                    .reCompute ignore the protocol's own cache
+%                    .refData   data of RefTasks, [] when there is none
+%   RefTasks - (optional) tasks the protocol only needs as a reference, e.g. the
+%           saccade tasks for the RF. They need not be selected, and always come
+%           with all their trials, whatever trial range is chosen.
 %
 % BlackRockFileAnalyzer.m does not use this file: its switch block is separate.
 %
@@ -42,6 +46,9 @@ function R = ProtocolRegistry()
 
         entry('Time discrimination: eccentricity ratio', 'session', TIME_DELAY, 'all', 'TimeDiscriminationEccentricity', ...
             @(d, o) TimeDiscriminationEccentricity(d, o.cfg, o.plot))
+
+        entry('Time delay: neural responses', 'session', TIME_DELAY, 'all', 'TimeDelayNeural', ...
+            @(d, o) TimeDelayNeural(d, o.cfg, o.plot, o.refData), SACCADE)
         ];
 
     [~, first] = unique({R.Name}, 'stable');
@@ -51,10 +58,11 @@ function R = ProtocolRegistry()
     end
 end
 
-function e = entry(name, scope, tasks, match, file, run)
+function e = entry(name, scope, tasks, match, file, run, refTasks)
 % One registry row, with typos caught here instead of at run time.
+    if nargin < 7;  refTasks = {};  end
     scope = validatestring(scope, {'session', 'multisession', 'population'});
     match = validatestring(match, {'any', 'all'});
     e = struct('Name', name, 'Scope', scope, 'Tasks', {cellstr(tasks)}, ...
-        'Match', match, 'File', file, 'Run', run);
+        'Match', match, 'File', file, 'Run', run, 'RefTasks', {cellstr(refTasks)});
 end

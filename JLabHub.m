@@ -311,7 +311,14 @@ classdef JLabHub < handle
         function onCloseFigures(app)
             % Only figures opened from the hub; one may close others with it.
             for f = app.Figures
-                if isgraphics(f);  close(f);  end
+                if ~isgraphics(f);  continue;  end
+                try
+                    close(f);
+                catch
+                    % Its own close function fails, e.g. the protocol file was
+                    % edited while the figure was open.
+                    delete(f);
+                end
             end
             app.Figures = app.Figures(isgraphics(app.Figures));
         end
