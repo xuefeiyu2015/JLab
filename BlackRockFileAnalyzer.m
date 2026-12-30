@@ -316,6 +316,13 @@ for i = 1:length(tasklist)
         case 'time_delay_experiment'
             tde_result = TimeDiscriminationBehavior(data_task,protocol_cfg,plotFlag);
             tde_ecc_result = TimeDiscriminationEccentricity(data_task,protocol_cfg,plotFlag);
+            % The RF comes from the saccade trials of the same session, if any.
+            data_rf  = [];
+            rf_tasks = intersect(saccTasks, cellstr(tasklist));
+            if ~isempty(rf_tasks)
+                data_rf = SetupDataForTask(data_ana, rf_tasks);
+            end
+            tde_neural_result = TimeDelayNeural(data_task,protocol_cfg,plotFlag,data_rf);
         otherwise
             fprintf('No analyze protocol for %s yet\n',task);
      

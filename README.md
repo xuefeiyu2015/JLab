@@ -225,8 +225,41 @@ Change it, save, and press **Go** again; no reload is needed. The script
 3. Go back to the hub. The protocol is in the list as soon as you move the mouse
    to it.
 
+If the protocol needs trials of another task as a reference (e.g. the saccade
+tasks for the RF), add their names as a last argument to `entry`. The function
+then gets those trials as `o.refData`: always all of them, whether or not the
+tasks are ticked and whatever the trial range.
+
 To run it from the script as well, add a `case` to the `switch` in
 `BlackRockFileAnalyzer.m`.
+
+### Time delay: neural responses (`TimeDelayNeural`)
+
+Five figures per unit, one color per time delay. Targets are grouped by side, so
+jittered targets on the left count together, and the same on the right. The RF
+side comes from the session's visual / memory saccade trials (the sector with the
+strongest visual response, as in RFPlot).
+
+1. **Target 1 in RF (solid) vs opposite (dashed)**, aligned on target 1 onset and
+   on saccade onset. Correct trials; at zero delay, every trial with a choice,
+   split by choice towards / away from the RF.
+2. **Visual response**, correct + wrong trials: target 1 in RF and target 2 in RF,
+   each aligned on target 1 (top) and on target 2 (bottom), and heatmaps of the
+   rate 50-100 ms after each target's onset over its position (delays of 100 ms
+   and longer only). In the target 2 map, the response to
+   target 1 can still be going on.
+3. **Correct (solid) vs error (dashed)**, for target 1 in RF and opposite.
+4. **Mean rate by delay** (± SEM over trials), target 1 in RF (solid) vs opposite
+   (dashed), 0-200, 200-500, 500-700 and 700-1000 ms after target 1 onset.
+   Grouped as in figure 1, but with correct + wrong trials. `cfg.AvgWinMs` changes
+   the windows.
+5. **As figure 1, with correct + wrong trials.**
+
+Lines with fewer than 3 trials are left out. The grey shade marks
+the targets on the screen, as in RFPlot: from the onset of the target the panel is
+aligned on to targets off (median over trials). The left column of figure 1 changes
+the unit, RF side for all figures, and the time windows of all but figure 4. Set the RF side by hand
+if the session has no saccade trials. Nothing is saved to disk.
 
 ### Starting the hub from the Apps tab
 

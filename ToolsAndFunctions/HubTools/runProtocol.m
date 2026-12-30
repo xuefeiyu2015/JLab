@@ -59,9 +59,18 @@ function result = runProtocol(session, protocol, opts)
             strjoin(tasks, ', '), rowRange(1), rowRange(2));
     end
 
+    % Reference trials (e.g. saccade trials for the RF): all of them, whatever
+    % the trial range and the selected tasks are.
+    refData  = [];
+    refTasks = intersect(cfgField(protocol, 'RefTasks', {}), session.KeptTasks);
+    if ~isempty(refTasks)
+        refData = SetupDataForTask(struct('comments', session.Comments, ...
+            'eyes', [], 'spike', session.Spike), refTasks);
+    end
+
     savePath = '';
     if doSave;  savePath = session.SavePath;  end
     result = protocol.Run(data, struct('cfg', cfgField(opts, 'Cfg', []), ...
         'plot', cfgField(opts, 'Plot', true), 'savePath', savePath, ...
-        'reCompute', cfgField(opts, 'ReCompute', true)));
+        'reCompute', cfgField(opts, 'ReCompute', true), 'refData', refData));
 end

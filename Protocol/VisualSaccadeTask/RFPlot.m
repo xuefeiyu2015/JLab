@@ -60,7 +60,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
 % location, peak rates per map, trial counts, windows, Note).
 %
 % Computation is separated from visualization: computeMap / computePSTH /
-% findRFSector / computeComparison are pure; per GUI action only what the
+% findRFSector (AnalyzeTools/RFTools, shared) and computeComparison are pure; per GUI action only what the
 % changed input affects is recomputed (results are cached keyed by unit + window);
 % draw* / plotHeatmap only render.
 %
@@ -86,25 +86,7 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     PSTH_CLR     = [0.20 0.50 0.90];  % spatial PSTHs in the maps
     RASTER_CLR   = [0.75 0.80 0.92];
 
-    P = struct();                     % map/PSTH constants for the pure helpers
-    P.BIN_MS        = 10;
-    P.PSTH_SIGMA    = 20;
-    P.SMOOTH_SIGMA  = 2.5;
-    P.GRID_EDGES    = -20:1:20;
-    P.GRID_CTRS     = (P.GRID_EDGES(1:end-1) + P.GRID_EDGES(2:end)) / 2;
-    P.RHO_EDGES     = [0, 8, 14, 25];  % deg; band upper edge inclusive per band
-    P.nRings        = numel(P.RHO_EDGES) - 1;
-    P.N_SECTORS     = 8 * P.nRings;    % 8 compass octants x nRings rho bands
-    P.RF_NEAR_DEG     = 3;             % deg; tested region = hull + this fringe
-    P.RF_EXTRAP_MAX_DEG = 8;           % deg; no map value farther than this from a target
-    P.RF_EXTRAP_SIGMA = 4;             % deg; distance falloff of the extrapolation weights
-    % Nominal octant thetas (secNum order E,NE,N,NW,W,SW,S,SE) + rho-band strings:
-    % fallback titles for empty sectors only.
-    P.OCT_THETAS    = [0, 45, 90, 135, 180, 225, 270, 315];
-    P.RHO_BAND_STR  = arrayfun(@(i) sprintf('%g-%g', P.RHO_EDGES(i), P.RHO_EDGES(i+1)), ...
-        1:P.nRings, 'UniformOutput', false);
-    P.deg  = char(176);
-    P.kern = buildKernel(P.PSTH_SIGMA, P.BIN_MS);
+    P = rfMapParams();                % map/PSTH constants, shared with TimeDelayNeural
     deg = P.deg;
 
     % ── Guard: need a spike raster ────────────────────────────────────────
@@ -280,8 +262,9 @@ function rfsummary = RFPlot(data, cfg, plotFlag, savePath, reCompute)
     hMem = createMapAxes(uipanel(figMem, 'Units', 'normalized', 'Position', [0.01 0.01 0.98 0.98], ...
         'BackgroundColor', 'w', 'BorderType', 'none'), P.nRings);
 
-    % Closing the control figure closes the whole browser.
-    fig.CloseRequestFcn = @(~, ~) delete([fig, figVS(isgraphics(figVS)), ...
+    % Closing the control figure closes the whole browser. DeleteFcn, not
+    % CloseRequestFcn: the window still closes if this file was edited meanwhile.
+    fig.DeleteFcn = @(~, ~) delete([figVS(isgraphics(figVS)), ...
         figMS(isgraphics(figMS)), figCmp(isgraphics(figCmp)), figMsRF(isgraphics(figMsRF)), ...
         figDel(isgraphics(figDel)), figMem(isgraphics(figMem))]);
     figure(fig);
@@ -665,30 +648,6 @@ function task = resolveActiveTask(cd, allowed)
 end
 
 
-function mk = visualOnsetMarker(cd)
-% Absolute target-1 onset (s): photodiode-corrected when available.
-    if ismember('Target1OnsetPD', cd.Properties.VariableNames)
-        mk = cd.Target1OnsetPD;
-        disp('RFPlot: visual onset from the photodiode timestamp.');
-    else
-        mk = cd.Target_1_presented;
-        disp('RFPlot: no photodiode timing; visual onset from the comment timestamp.');
-    end
-end
-
-
-function mk = saccadeOnsetMarker(cd)
-% Absolute saccade onset (s): detected RT after the go cue (fixation off) when
-% available, else the choice time.
-    if ismember('RTtime', cd.Properties.VariableNames)
-        mk = cd.RTtime + cd.Fixation_point_off;
-    else
-        disp('RFPlot: no RT; saccade onset approximated by the choice time.');
-        mk = cd.Choicetime;
-    end
-end
-
-
 function w = coverSpan(span, win)
 % span widened (never narrowed) to contain win.
     w = [min(span(1), win(1)), max(span(2), win(2))];
@@ -701,100 +660,6 @@ function w = pickWin(a, b, def)
 end
 
 
-function M = computeMap(tc, rate, mRel, sel, pos, psthWin, P)
-% One RF map: per-trial rates (already windowed around mRel) averaged per target
-% condition into the RF grid, plus 8 x nRings spatial PSTHs aligned on mRel.
-% Trials used: sel & a valid target position & a valid marker.
-%
-% Returns gridSm, tgt_xy, nTrials, peakFR, psth (t/mean/sem/n/raster/label), and
-% cond (theta, rho, x, y, rate, n per unique target condition) for the RF search.
-    nG = numel(P.GRID_EDGES) - 1;
-    valid = sel & ~isnan(pos.x) & ~isnan(pos.y) & ~isnan(mRel);
-
-    % Unique (theta, rho) conditions. uniquetol with an ABSOLUTE tolerance
-    % (DataScale = 1): rounding merged distinct conditions and pushed rho across
-    % an RHO_EDGES boundary, and the default relative tolerance scales with the
-    % theta range (~360) so it under/over-merges rho (~20).
-    [cond, ~, condId] = uniquetol([pos.theta(valid), pos.rho(valid)], 1e-6, ...
-        'ByRows', true, 'DataScale', 1);
-    nCond = size(cond, 1);
-    % Target_1_theta is already 0 = +x, counter-clockwise, [0, 360).
-    sIdxC = arrayfun(@(k) getSectorIdx(cond(k, 1), cond(k, 2), P.RHO_EDGES), (1:nCond)');
-    if isempty(sIdxC);  sIdxC = zeros(0, 1);  end
-    xRep = accumarray(condId, pos.x(valid), [nCond, 1], @mean);
-    yRep = accumarray(condId, pos.y(valid), [nCond, 1], @mean);
-    ixC  = discretize(xRep, P.GRID_EDGES);
-    iyC  = discretize(yRep, P.GRID_EDGES);
-
-    % RF grid, per condition -> grid cell.
-    rV = rate(valid);
-    condSum = accumarray(condId, rV, [nCond, 1], @(v) sum(v(~isnan(v))), 0);
-    condCnt = accumarray(condId, ~isnan(rV), [nCond, 1], @sum, 0);
-    okGrid  = ~isnan(ixC) & ~isnan(iyC);
-    linIdx  = sub2ind([nG, nG], iyC(okGrid), ixC(okGrid));
-    gridSum = reshape(accumarray(linIdx, condSum(okGrid), [nG * nG, 1], @sum, 0), nG, nG);
-    gridCnt = reshape(accumarray(linIdx, condCnt(okGrid), [nG * nG, 1], @sum, 0), nG, nG);
-    gridFR = nan(nG);  has = gridCnt > 0;
-    gridFR(has) = gridSum(has) ./ gridCnt(has);
-    M.gridSm = smoothGrid(gridFR, gridCnt, P.GRID_CTRS, P.SMOOTH_SIGMA, ...
-        P.RF_NEAR_DEG, P.RF_EXTRAP_MAX_DEG, P.RF_EXTRAP_SIGMA);
-
-    condRate = nan(nCond, 1);
-    condRate(condCnt > 0) = condSum(condCnt > 0) ./ condCnt(condCnt > 0);
-    M.cond = struct('theta', cond(:, 1), 'rho', cond(:, 2), 'x', xRep, 'y', yRep, ...
-        'rate', condRate, 'n', condCnt);
-
-    % Spatial PSTH + raster per sector (trials grouped through their condition).
-    trialSec = nan(size(valid));
-    trialSec(valid) = sIdxC(condId);
-    SP = computeSectorPSTHs(tc, mRel, valid, trialSec, psthWin, P);
-
-    % Panel titles from the actual (theta, rho) of the contributing conditions.
-    sectorLabel = repmat({''}, P.N_SECTORS, 1);
-    for s = 1:P.N_SECTORS
-        inSec = find(sIdxC == s);
-        if isempty(inSec)
-            sOct  = ceil(s / P.nRings);
-            sRing = s - (sOct - 1) * P.nRings;
-            sectorLabel{s} = sprintf('%d%s, rho %s (no data)', P.OCT_THETAS(sOct), ...
-                P.deg, P.RHO_BAND_STR{sRing});
-        else
-            parts = arrayfun(@(k) sprintf('%.0f%s/%.1f', cond(k, 1), P.deg, cond(k, 2)), ...
-                inSec, 'UniformOutput', false);
-            sectorLabel{s} = strjoin(parts, ', ');
-        end
-    end
-
-    M.gridCtrs = P.GRID_CTRS;
-    presOK = sel & pos.presented & ~isnan(pos.x) & ~isnan(pos.y);
-    M.tgt_xy  = unique([pos.x(presOK), pos.y(presOK)], 'rows');
-    M.nTrials = sum(valid);
-    M.peakFR  = max([M.gridSm(:); 0]);
-    M.psth = SP;
-    M.psth.label = sectorLabel;
-end
-
-
-function SP = computeSectorPSTHs(tc, mRel, sel, trialSec, psthWin, P)
-% Smoothed PSTH (mean, sem), trial count and raster for each of the N_SECTORS
-% sectors, from the trials in sel with a sector and a valid marker.
-    valid = sel(:) & ~isnan(trialSec(:)) & ~isnan(mRel(:));
-    validIdx = find(valid);
-    secV = trialSec(validIdx);
-    t_edges = psthWin(1) : P.BIN_MS : psthWin(2);
-    nB = numel(t_edges) - 1;
-    SP = struct('t', t_edges(1:end-1) + P.BIN_MS/2, 'mean', zeros(P.N_SECTORS, nB), ...
-        'sem', zeros(P.N_SECTORS, nB), 'n', zeros(P.N_SECTORS, 1), ...
-        'raster', {repmat({{}}, P.N_SECTORS, 1)});
-    for s = 1:P.N_SECTORS   % 24 sectors; each one's trials processed vectorized
-        trIdx = validIdx(secV == s);
-        R = computePSTH(tc(trIdx), mRel(trIdx), psthWin, P);
-        SP.n(s) = R.n;  SP.mean(s, :) = R.mean;  SP.sem(s, :) = R.sem;
-        SP.raster{s} = R.raster;
-    end
-end
-
-
 function ms = memoryTargetDuration(cd, isMem)
 % Target-on duration (ms) of the memory saccade trials, from the requested
 % Target 1 visible duration: the median if it varies; NaN when unavailable.
@@ -802,79 +667,6 @@ function ms = memoryTargetDuration(cd, isMem)
     if any(isMem) && ismember('Requested_target_1_visible_duration', cd.Properties.VariableNames)
         ms = median(cd.Requested_target_1_visible_duration(isMem), 'omitnan');
     end
-end
-
-
-function R = computePSTH(tcSub, mRelSub, psthWin, P)
-% Smoothed mean +- SEM firing rate and raster (ms from the marker) for a set of
-% trials. tcSub: 1 x n cell of spike times (s from Start); mRelSub: n marker
-% times (s from Start).
-    t_edges = psthWin(1) : P.BIN_MS : psthWin(2);
-    R.t = t_edges(1:end-1) + P.BIN_MS/2;
-    n = numel(tcSub);
-    R.n = n;
-    R.mean = zeros(1, numel(R.t));
-    R.sem  = zeros(1, numel(R.t));
-    R.raster = {};
-    if n == 0;  return;  end
-    spMs = cellfun(@(spk, m) (spk - m) * 1000, tcSub(:).', num2cell(mRelSub(:)).', ...
-        'UniformOutput', false);
-    counts = cell2mat(cellfun(@(sp) histcounts(sp, t_edges), spMs, 'UniformOutput', false).');
-    fr = counts / (P.BIN_MS / 1000);
-    R.mean = conv(mean(fr, 1), P.kern, 'same');
-    if n > 1
-        R.sem = conv(std(fr, 0, 1) / sqrt(n), P.kern, 'same');
-    end
-    R.raster = cellfun(@(sp) sp(sp >= psthWin(1) & sp <= psthWin(2)), spMs, 'UniformOutput', false);
-end
-
-
-function sec = sectorOfTrials(theta, rho, RHO_EDGES)
-% Vectorized getSectorIdx: sector index per trial (8 octants x nRings bands,
-% octant secNum order E,NE,N,NW,W,SW,S,SE; band upper edge inclusive; beyond the
-% last edge -> outermost band). NaN where theta or rho is NaN.
-    nRings = numel(RHO_EDGES) - 1;
-    secNum = floor(mod(mod(theta, 360) + 22.5, 360) / 45) + 1;
-    ring   = 1 + sum(rho(:) > RHO_EDGES(2:end-1), 2);
-    ring   = min(ring, nRings);
-    sec    = (secNum(:) - 1) * nRings + ring;
-    sec(isnan(theta(:)) | isnan(rho(:))) = NaN;
-end
-
-
-function L = findRFSector(rate, trialSector, okMarker, isVisT, isMem, P, fitSec)
-% RF + opposite sector. RF = fitSec when it is a sector index (the fitted RF
-% centre), else the sector with the largest mean per-trial rate (visual window,
-% all trials) among sectors with any trial. Opposite = the mirror sector
-% (octant + 4, same band), whatever it holds.
-% Each is a struct: sector, theta (octant centre), rho [min max] band, rate,
-% nVS, nMS, source ('fit' / 'rate'), poly (wedge outline [x y] for the heatmap).
-% L.rf = L.opp = [] when there is no trial and no fit.
-    L.rf = [];  L.opp = [];
-    nS = P.N_SECTORS;
-    ok = okMarker & ~isnan(trialSector) & ~isnan(rate);
-    sIdx = trialSector(ok);
-    rSum = accumarray(sIdx, rate(ok), [nS, 1], @sum, 0);
-    nAll = accumarray(sIdx, 1,        [nS, 1], @sum, 0);
-    nVS  = accumarray(sIdx, double(isVisT(ok)), [nS, 1], @sum, 0);
-    nMS  = accumarray(sIdx, double(isMem(ok)),  [nS, 1], @sum, 0);
-    secRate = rSum ./ nAll;                      % NaN where empty
-    if isfinite(fitSec)
-        s = fitSec;  src = 'fit';
-    elseif any(nAll > 0)
-        cand = secRate;  cand(nAll == 0) = -Inf;
-        [~, s] = max(cand);  src = 'rate';
-    else
-        return
-    end
-
-    describe = @(k) sectorInfo(k, secRate(k), nVS(k), nMS(k), P);
-    L.rf = describe(s);
-    L.rf.source = src;
-    oct  = ceil(s / P.nRings);  ring = s - (oct - 1) * P.nRings;
-    oppS = (mod(oct - 1 + 4, 8)) * P.nRings + ring;
-    L.opp = describe(oppS);
-    L.opp.source = src;
 end
 
 
@@ -890,20 +682,6 @@ function sec = fitCentreSector(fitResult, P)
         return
     end
     sec = sectorOfTrials(mod(atan2d(rf.y0, rf.x0), 360), hypot(rf.x0, rf.y0), P.RHO_EDGES);
-end
-
-
-function I = sectorInfo(s, rate, nVS, nMS, P)
-% Geometry + counts for sector s. The outermost band is open-ended in the data;
-% its outline is drawn to the edge of the map (20 deg).
-    oct  = ceil(s / P.nRings);  ring = s - (oct - 1) * P.nRings;
-    th   = P.OCT_THETAS(oct);
-    rho  = P.RHO_EDGES(ring:ring + 1);
-    a    = linspace(th - 22.5, th + 22.5, 30);
-    r1   = min(rho(2), 20);
-    I = struct('sector', s, 'key', s, 'theta', th, 'rho', rho, 'rate', rate, 'nVS', nVS, 'nMS', nMS, ...
-        'poly', [[rho(1) * cosd(a), r1 * cosd(fliplr(a)), rho(1) * cosd(a(1))].', ...
-                 [rho(1) * sind(a), r1 * sind(fliplr(a)), rho(1) * sind(a(1))].']);
 end
 
 
@@ -1137,45 +915,6 @@ function drawMap(h, M, titleStr, opts, loc)
 end
 
 
-function plotHeatmap(ax, M, titleStr, deg)
-% RF firing-rate heatmap with the fixation point, presented targets, and (when a
-% valid fit is present) the Gaussian ellipse + centre.
-    cla(ax, 'reset');  hold(ax, 'on');
-    % NaN = untested region: transparent over a gray background.
-    imagesc(ax, M.gridCtrs, M.gridCtrs, M.gridSm, 'AlphaData', ~isnan(M.gridSm));
-    set(ax, 'YDir', 'normal', 'Color', [0.85 0.85 0.85]);
-    axis(ax, [-20 20 -20 20]);  axis(ax, 'square');
-    scatter(ax, 0, 0, 30, [1 0 0], 'filled');
-    if ~isempty(M.tgt_xy)
-        scatter(ax, M.tgt_xy(:, 1), M.tgt_xy(:, 2), 40, 'w', 'o', 'LineWidth', 1);
-    end
-    colormap(ax, 'parula');
-    cb = colorbar(ax, 'Location', 'eastoutside');
-    cb.Label.String = 'FR (sp/s)';
-    % Screen coordinates in deg, fixation at (0, 0): the map spans +-20 deg.
-    % Units go on the tick labels: an axis label would collide with the PSTH
-    % panel titles packed around the heatmap.
-    tk = -20:10:20;
-    tl = arrayfun(@(v) sprintf('%d%s', v, deg), tk, 'UniformOutput', false);
-    set(ax, 'XTick', tk, 'YTick', tk, 'XTickLabel', tl, 'YTickLabel', tl, ...
-        'TickDir', 'out', 'FontSize', 8);
-    box(ax, 'on');
-
-    rf   = M.fit;
-    rfOK = ~isempty(rf) && all(isfinite([rf.x0 rf.y0 rf.sx rf.sy])) && ...
-           rf.sx > 0 && rf.sx < 20 && rf.sy > 0 && rf.sy < 20;
-    if rfOK
-        th = linspace(0, 2*pi, 200);
-        plot(ax, rf.x0 + rf.sx*cos(th), rf.y0 + rf.sy*sin(th), 'w-', 'LineWidth', 2);
-        plot(ax, rf.x0, rf.y0, 'r+', 'MarkerSize', 16, 'LineWidth', 2.5);
-        title(ax, sprintf('%s  (n=%d)  fit (%.1f%s, %.1f%s)', titleStr, M.nTrials, ...
-            rf.x0, deg, rf.y0, deg), 'FontSize', 10);
-    else
-        title(ax, sprintf('%s  (n=%d trials)', titleStr, M.nTrials), 'FontSize', 10);
-    end
-end
-
-
 function drawCompareRow(ax, C, grp, rowStr, clr, yMax, deg, shadeMs, winMs)
 % One row: trials of type grp ('VS' / 'MS'), RF sector (colour clr) vs
 % anti-RF sector (gray) overlaid, PSTH (mean +- SEM) with their rasters
@@ -1335,79 +1074,6 @@ end
 % =========================================================================
 % PORTED MATH HELPERS (from plotJivesReceptiveField.m)
 % =========================================================================
-function kern = buildKernel(sigma_ms, bin_ms)
-% Normalized Gaussian smoothing kernel on the PSTH bin grid.
-    sb  = sigma_ms / bin_ms;
-    kSz = 2*ceil(3*sb) + 1;
-    x   = -floor(kSz/2) : floor(kSz/2);
-    kern = exp(-0.5 * (x / sb).^2);
-    kern = kern / sum(kern);
-end
-
-
-function gridSm = smoothGrid(gridFR, gridCnt, GRID_CTRS, SMOOTH_SIGMA, NEAR_DEG, MAX_DEG, EXT_SIGMA)
-% Smoothed RF map.
-%  - Inside the TESTED region (convex hull of the tested cells plus every cell
-%    within NEAR_DEG of one): natural-neighbour interpolation over every tested
-%    cell (nearest in the fringe).
-%  - Outside it, up to MAX_DEG from the nearest tested cell: a weighted mean of
-%    ALL tested cells, weight = trial count x Gaussian(distance, EXT_SIGMA), so
-%    a 1-trial cell counts less than a well-sampled one and a far cell counts
-%    little -- no single cell paints the untested area.
-%  - Farther than MAX_DEG from every tested cell: NaN (not shown).
-% Then NaN-aware normalized Gaussian smoothing over the cells with a value.
-    has = ~isnan(gridFR);
-    gridSm = nan(size(gridFR));
-    if ~any(has(:));  return;  end
-    [gxm, gym] = meshgrid(GRID_CTRS, GRID_CTRS);
-    px = gxm(has);  py = gym(has);  pv = double(gridFR(has));  pn = double(gridCnt(has));
-    areal = numel(px) >= 3 && rank([px - mean(px), py - mean(py)]) == 2;
-
-    % Tested region: hull (when the points span an area) + near-a-target fringe.
-    [dAll, idxAll] = bwdist(has);                % 1 deg grid: cell steps = deg
-    region = dAll <= NEAR_DEG;
-    V = double(gridFR(idxAll));                  % nearest tested cell (fringe)
-    if areal
-        k = convhull(px, py);
-        inHull = inpolygon(gxm, gym, px(k), py(k));
-        region = region | inHull;
-        F = scatteredInterpolant(px, py, pv, 'natural', 'none');
-        Vin = F(gxm, gym);
-        V(inHull & ~isnan(Vin)) = Vin(inHull & ~isnan(Vin));
-    end
-
-    % Bounded, trial-weighted extrapolation (cells x tested-cells weights).
-    ext = ~region & dAll <= MAX_DEG;
-    if any(ext(:))
-        d2 = (gxm(ext) - px.').^2 + (gym(ext) - py.').^2;
-        w  = pn.' .* exp(-d2 / (2 * EXT_SIGMA^2));
-        V(ext) = (w * pv) ./ sum(w, 2);
-    end
-
-    shown = region | ext;
-    V(~shown) = 0;
-    num = imgaussfilt(V, SMOOTH_SIGMA);
-    den = imgaussfilt(double(shown), SMOOTH_SIGMA);
-    gridSm(shown) = num(shown) ./ den(shown);
-end
-
-
-function sIdx = getSectorIdx(theta, rho, RHO_EDGES)
-% (theta deg, rho deg) -> sector index. 8 equal 45 deg compass octants x
-% numel(RHO_EDGES)-1 rho bands (each band's upper edge inclusive); ring 1
-% is the innermost/nearest band.
-    if isnan(theta) || isnan(rho)
-        sIdx = NaN;  return;
-    end
-    nRings   = numel(RHO_EDGES) - 1;
-    theta360 = mod(theta, 360);
-    secNum = floor(mod(theta360 + 22.5, 360) / 45) + 1; % 1-8: E,NE,N,NW,W,SW,S,SE
-    ring = nRings;                                       % default: outermost band
-    for i = 1:nRings
-        if rho <= RHO_EDGES(i+1);  ring = i;  break;  end
-    end
-    sIdx = (secNum - 1) * nRings + ring;
-end
 
 
 function fitResult = fitGaussian2D(gridFR_sm, GRID_CTRS)
